@@ -114,6 +114,113 @@ public class CalendarTests
         }
     }
 
+    // An agenda row deletes like a note's or a todo's: a trash on hover
+    // (always shown on touch) and Delete in the row's context menu — both
+    // ask first, neither opens the editor.
+    [Fact]
+    public async Task Calendar_AgendaRow_DeletesFromItsButtonAndItsMenu_Test()
+    {
+        var context = await _fixture.Browser!.NewContextAsync(new BrowserNewContextOptions
+        {
+            IgnoreHTTPSErrors = true,
+            BypassCSP = true,
+            ViewportSize = new ViewportSize { Width = 1400, Height = 900 },
+        });
+        var page = await context.NewPageAsync();
+        var errors = new List<string>();
+        page.PageError += (_, e) => errors.Add(e);
+        string? slug = null;
+        try
+        {
+            var res = await page.APIRequest.PostAsync($"{_fixture.BaseUrl}/api/v1/spaces", new() { DataObject = new { name = "Agenda " + Guid.NewGuid().ToString("N")[..6] } });
+            slug = (await res.JsonAsync())!.Value.GetProperty("slug").GetString()!;
+            var api = $"{_fixture.BaseUrl}/api/v1/spaces/{slug}/events";
+            var stamp = Guid.NewGuid().ToString("N")[..6];
+            var byButton = "cal-del-button " + stamp;
+            var byMenu = "cal-del-menu " + stamp;
+            var phoneRow = "cal-del-phone " + stamp;
+            var now = DateTime.Now;
+            foreach (var (title, hour) in new[] { (byButton, 9), (byMenu, 11), (phoneRow, 13) })
+            {
+                var start = new DateTime(now.Year, now.Month, 12, hour, 0, 0, DateTimeKind.Local);
+                var created = await page.APIRequest.PostAsync(api, new APIRequestContextOptions
+                {
+                    DataObject = new
+                    {
+                        title,
+                        startAt = start.ToUniversalTime().ToString("o"),
+                        endAt = start.AddHours(1).ToUniversalTime().ToString("o"),
+                    },
+                });
+                Assert.True(created.Ok, $"create failed: {created.Status}");
+            }
+            async Task<string> Stored() => await (await page.APIRequest.GetAsync(api)).TextAsync();
+
+            await page.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/calendar");
+            var row = page.Locator("fb-calendar-view .cv-agenda-item", new() { HasText = byButton });
+            await Assertions.Expect(row).ToBeVisibleAsync(new() { Timeout = 15000 });
+
+            // Mouse: nothing at rest, the trash on hover.
+            await page.Mouse.MoveAsync(0, 0);
+            await Assertions.Expect(row.Locator(".cv-item-actions")).ToBeHiddenAsync();
+            await row.HoverAsync();
+            var trash = row.Locator(".cv-item-action.delete");
+            await Assertions.Expect(trash).ToBeVisibleAsync();
+            await trash.ClickAsync();
+            var dialog = page.Locator("sac-dialog[title='Delete this event?']");
+            await Assertions.Expect(dialog).ToBeVisibleAsync();
+            Assert.True(await page.EvaluateAsync<bool>("() => !document.querySelector('fb-calendar-view').editing"),
+                "the row's trash opened the editor");
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Delete", Exact = true }).ClickAsync();
+            await Assertions.Expect(row).ToHaveCountAsync(0, new() { Timeout = 10000 });
+            Assert.DoesNotContain(byButton, await Stored());
+
+            // The row's menu: Select (a writer marks from it), Open, Delete event.
+            var other = page.Locator("fb-calendar-view .cv-agenda-item", new() { HasText = byMenu });
+            await other.ClickAsync(new() { Button = MouseButton.Right });
+            var menu = page.Locator("sac-menu.sac-context-menu[open]");
+            foreach (var label in new[] { "Select", "Open", "Delete event" })
+                await Assertions.Expect(menu.Locator("button[data-action]", new() { HasText = label })).ToBeVisibleAsync();
+            await page.WaitForTimeoutAsync(250);
+            await menu.Locator("button[data-action]", new() { HasText = "Delete event" }).ClickAsync();
+            await page.Locator("sac-dialog[title='Delete this event?']")
+                .GetByRole(AriaRole.Button, new() { Name = "Delete", Exact = true }).ClickAsync();
+            await Assertions.Expect(other).ToHaveCountAsync(0, new() { Timeout = 10000 });
+            Assert.DoesNotContain(byMenu, await Stored());
+
+            // Phone: no hover — the trash is always there, beside the title.
+            var phone = await _fixture.Browser!.NewContextAsync(new BrowserNewContextOptions
+            {
+                IgnoreHTTPSErrors = true,
+                BypassCSP = true,
+                ViewportSize = new ViewportSize { Width = 390, Height = 800 },
+                IsMobile = true,
+                HasTouch = true,
+            });
+            try
+            {
+                var pp = await phone.NewPageAsync();
+                await pp.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/calendar");
+                var prow = pp.Locator("fb-calendar-view .cv-agenda-item", new() { HasText = phoneRow });
+                await Assertions.Expect(prow).ToBeVisibleAsync(new() { Timeout = 15000 });
+                var ptrash = prow.Locator(".cv-item-action.delete");
+                await Assertions.Expect(ptrash).ToBeVisibleAsync();
+                Assert.Equal("1", await ptrash.EvaluateAsync<string>("e => getComputedStyle(e).opacity"));
+                var titleEnd = await prow.Locator(".cv-agenda-title").EvaluateAsync<double>("e => e.getBoundingClientRect().right");
+                var trashStart = (await ptrash.BoundingBoxAsync())!.X;
+                Assert.True(titleEnd <= trashStart + 0.5, $"phone: title ends at {titleEnd}, trash starts at {trashStart}");
+            }
+            finally { await phone.CloseAsync(); }
+
+            Assert.Empty(errors);
+        }
+        finally
+        {
+            if (slug is not null) await page.APIRequest.DeleteAsync($"{_fixture.BaseUrl}/api/v1/spaces/{slug}?archive=false");
+            await context.CloseAsync();
+        }
+    }
+
     [Fact]
     public async Task Calendar_AllDayOnThenOff_RestoresTheTimes_Test()
     {

@@ -3,7 +3,9 @@
  *
  * Month calendar over /api/v1/events, on the kit's <sac-split>:
  *   - List pane: month navigation (‹ month year ›), agenda of the visible
- *     month grouped by day, today-jump + new-event actions.
+ *     month grouped by day, today-jump + new-event actions. An event's row
+ *     has a delete on hover (always shown on touch) and a context menu, as
+ *     in Notes and Todos.
  *   - Main pane: 6-week Monday-first month grid with event chips. Selecting
  *     an event (chip or agenda row) swaps the grid for an inline editor;
  *     the ribbon toolbar carries "back" + "delete" while editing.
@@ -115,6 +117,20 @@ class FbCalendarView extends HTMLElement {
         // A space Reader gets no write actions (the server would refuse them):
         // no new events, and the editor only shows.
         this.writable = await fb.access.canWrite();
+        // A row's own menu (kit 2.29): a right-click or a long press — Open,
+        // and Delete for an event of this workspace. On an event's row a
+        // writer gets "Select" first, which starts marking; a birthday, a
+        // space's entry or a multi-day event's later day isn't a row to
+        // the selection, so its menu has no "Select".
+        this._rowMenu = sac.contextMenu(agenda, {
+            targets: ".cv-agenda-item:not(.cont):not(.birthday):not(.from-space)",
+            selection: this.writable ? this.sel : undefined,
+            items: (row) => this._rowItems(row),
+        });
+        this._entryMenu = sac.contextMenu(agenda, {
+            targets: ".cv-agenda-item.cont, .cv-agenda-item.birthday, .cv-agenda-item.from-space",
+            items: (row) => this._rowItems(row),
+        });
         // The personal calendar can show spaces too (spaces as sources).
         if (this.workspace === "personal") {
             await this.loadSources();
@@ -141,6 +157,8 @@ class FbCalendarView extends HTMLElement {
         if (this._onIntent) window.removeEventListener("fb:intent", this._onIntent);
         if (this._onSpaces) window.removeEventListener("fb:spaces-changed", this._onSpaces);
         this.sel?.destroy();
+        this._rowMenu?.destroy();
+        this._entryMenu?.destroy();
         this.flushSave();
         if (window.fb?.toolbar) fb.toolbar.clear();
     }
@@ -320,6 +338,7 @@ class FbCalendarView extends HTMLElement {
                 fb-calendar-view .cv-chip.cont,
                 fb-calendar-view .cv-agenda-item.cont { opacity: 0.8; }
                 fb-calendar-view .cv-agenda-item {
+                    position: relative;
                     display: flex;
                     align-items: baseline;
                     gap: 8px;
@@ -364,6 +383,46 @@ class FbCalendarView extends HTMLElement {
                     text-overflow: ellipsis;
                     white-space: nowrap;
                     max-width: 90px;
+                }
+                /* A row's delete, as in Notes and Todos: the kit's
+                   .reveal-on-hover / .hover-reveal pair keeps it quiet until
+                   the row is hovered or focused, always shown on a touch
+                   screen (in the row, at its end — the kit's halo gives it
+                   44px without making the row taller). */
+                fb-calendar-view .cv-item-actions {
+                    display: flex;
+                    flex-shrink: 0;
+                    align-self: center;
+                    margin: -4px -6px -4px 0;
+                }
+                fb-calendar-view .cv-item-action {
+                    --icon-btn-size: 22px;
+                    --icon-btn-icon: 13px;
+                    color: var(--text-muted);
+                }
+                /* Mouse: nothing reserved — title and place run to the row's
+                   end; on hover / focus the delete lays over it on a fade of
+                   the row's own colour. */
+                @media (hover: hover) and (pointer: fine) {
+                    fb-calendar-view .cv-agenda-item { --cv-row-bg: var(--panel); }
+                    fb-calendar-view .cv-agenda-item:hover { --cv-row-bg: var(--hover); }
+                    fb-calendar-view .cv-agenda-item.selected { --cv-row-bg: var(--accent-tint); }
+                    fb-calendar-view .cv-item-action { --icon-btn-size: 26px; --icon-btn-icon: 14px; }
+                    fb-calendar-view .cv-item-actions {
+                        position: absolute;
+                        top: 50%;
+                        right: 4px;
+                        transform: translateY(-50%);
+                        margin: 0;
+                        padding-left: 24px;
+                        border-radius: var(--radius-m);
+                        /* A tint (hover / selection) is translucent: lay it
+                           over the pane colour so the fade hides the text. */
+                        background:
+                            linear-gradient(to right, transparent, var(--cv-row-bg) 20px),
+                            linear-gradient(to right, transparent, var(--panel) 20px);
+                    }
+                    fb-calendar-view .cv-agenda-item:not(:hover):not(:focus-within) .cv-item-actions { display: none; }
                 }
                 fb-calendar-view .cv-empty-list {
                     padding: 10px 12px;
@@ -951,11 +1010,17 @@ class FbCalendarView extends HTMLElement {
                 // dimmed like its grid chip.
                 const time = e.allDay || e._cont ? fb.t("fb.calendar.all-day-short", "all day") : fb.format.time(e.startAt);
                 const mark = FbCalendarView.mark(e);
+                // Only an event of this workspace has a delete — a birthday
+                // is the contact's, a space's entry is read-only here.
+                const deletable = this.canDelete(e);
                 return `
-                    <div class="cv-agenda-item ${e.id === this.editing?.id ? "selected" : ""} ${e._cont ? "cont" : ""} ${e._birthday ? "birthday" : ""} ${e._source ? "from-space" : ""}" data-id="${e.id}" data-key="${escapeHtml(`${e.id}@${e.startAt}`)}"${FbCalendarView.sourceStyle(e)}>
+                    <div class="cv-agenda-item ${deletable ? "reveal-on-hover" : ""} ${e.id === this.editing?.id ? "selected" : ""} ${e._cont ? "cont" : ""} ${e._birthday ? "birthday" : ""} ${e._source ? "from-space" : ""}" data-id="${e.id}" data-key="${escapeHtml(`${e.id}@${e.startAt}`)}"${FbCalendarView.sourceStyle(e)}>
                         <span class="cv-agenda-time">${time}</span>
                         <span class="cv-agenda-title">${dots ? `<span class="cv-src-dot" title="${escapeHtml(e._source ? e._source.name || e._source.slug : fb.t("fb.shell.personal", "Personal"))}"></span>` : ""}${mark}${escapeHtml(e.title || fb.t("fb.calendar.untitled", "Untitled"))}</span>
                         ${e.location ? `<span class="cv-agenda-loc">${escapeHtml(e.location)}</span>` : ""}
+                        ${deletable ? `<div class="cv-item-actions">
+                            <button type="button" class="icon-btn hover-reveal danger cv-item-action delete" data-action="delete" title="${fb.t("fb.common.delete", "Delete")}" aria-label="${fb.t("fb.common.delete", "Delete")}"><sac-icon name="trash"></sac-icon></button>
+                        </div>` : ""}
                     </div>
                 `;
             }).join("");
@@ -968,8 +1033,39 @@ class FbCalendarView extends HTMLElement {
         }).join("");
 
         agenda.querySelectorAll(".cv-agenda-item").forEach(el => {
-            el.addEventListener("click", () => { this._agendaKey = el.dataset.key; this.openById(el.dataset.id); });
+            el.addEventListener("click", (e) => {
+                if (e.target.closest(".cv-item-action")) return;
+                this._agendaKey = el.dataset.key;
+                this.openById(el.dataset.id);
+            });
         });
+        agenda.querySelectorAll(".cv-item-action.delete").forEach(btn => {
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                this.removeMany([btn.closest(".cv-agenda-item").dataset.key]);
+            });
+        });
+    }
+
+    /** An event this workspace may delete: its own (not a birthday, not a
+     *  space's entry), for a writer. */
+    canDelete(e) {
+        return !!this.writable && !!e && !e._birthday && !e._source;
+    }
+
+    /** An agenda row's context menu: Open, and for an event of this
+     *  workspace Delete (the marked ones when several). */
+    _rowItems(row) {
+        const e = this.events.find((x) => x.id === row.dataset.id);
+        if (!e) return null;
+        const items = [{ id: "open", label: fb.t("fb.common.open", "Open"), icon: "document",
+                         onClick: () => { this._agendaKey = row.dataset.key; this.openById(e.id); } }];
+        if (!this.canDelete(e)) return items;
+        const marked = this.sel?.marked || [];
+        items.push("-", marked.length > 1 && marked.includes(row.dataset.key)
+            ? { id: "delete", label: fb.t("fb.calendar.delete-marked", "Delete selected"), icon: "trash", danger: true, onClick: () => this.removeMany(marked) }
+            : { id: "delete", label: fb.t("fb.calendar.delete", "Delete event"), icon: "trash", danger: true, onClick: () => this.removeMany([row.dataset.key]) });
+        return items;
     }
 
     /** The agenda row of the open event: the occurrence last opened there,
