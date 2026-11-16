@@ -349,6 +349,84 @@ public class MailTests
         }
     }
 
+    // A row deletes like a note's, a todo's or an agenda entry's: a trash on
+    // hover (always shown on touch) that asks first and never opens the
+    // conversation; a draft's discards after a question.
+    [Fact]
+    public async Task Mail_Row_HasItsOwnTrash_OnHoverAndOnTouch_Test()
+    {
+        var (context, page, slug, api) = await SpaceWithMailAsync();
+        try
+        {
+            var errors = new List<string>();
+            page.PageError += (_, e) => errors.Add(e);
+            var draft = (await (await page.APIRequest.PostAsync($"{api}/drafts", new() { DataObject = new { kind = "new" } })).JsonAsync())!.Value;
+            var draftId = draft.GetProperty("id").GetString()!;
+            Assert.True((await page.APIRequest.PatchAsync($"{api}/drafts/{draftId}", new() { DataObject = new { subject = "Row trash draft", body = "Some text" } })).Ok);
+
+            await page.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/mail");
+            var rows = page.Locator("fb-mail-view .mv-item");
+            await Assertions.Expect(rows).ToHaveCountAsync(3, new() { Timeout = 15000 });
+            var invoice = rows.Filter(new() { HasText = "Your invoice" });
+
+            // Mouse: nothing at rest, the trash on hover over the date.
+            await page.Mouse.MoveAsync(0, 0);
+            await Assertions.Expect(invoice.Locator(".mv-item-actions")).ToBeHiddenAsync();
+            await invoice.HoverAsync();
+            var trash = invoice.Locator(".mv-item-action.delete");
+            await Assertions.Expect(trash).ToBeVisibleAsync();
+            await page.ScreenshotAsync(new() { Path = Shot("row-trash") });
+            await trash.ClickAsync();
+            var dialog = page.Locator("sac-dialog[title='Delete this conversation?']");
+            await Assertions.Expect(dialog).ToBeVisibleAsync();
+            await Assertions.Expect(page.Locator("fb-mail-view .mv-thread")).ToHaveCountAsync(0);
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Only in Fishbowl", Exact = true }).ClickAsync();
+            await Assertions.Expect(invoice).ToHaveCountAsync(0);
+            await Assertions.Expect(rows).ToHaveCountAsync(2);
+
+            // A draft's trash discards it, after a question.
+            await page.Locator("fb-mail-view #mv-tabs sac-tab[name='drafts']").ClickAsync();
+            var draftRow = rows.Filter(new() { HasText = "Row trash draft" });
+            await Assertions.Expect(draftRow).ToBeVisibleAsync();
+            await draftRow.HoverAsync();
+            await draftRow.Locator(".mv-item-action.delete").ClickAsync();
+            await page.Locator("sac-dialog[title='Discard this draft?']").GetByRole(AriaRole.Button, new() { Name = "Discard", Exact = true }).ClickAsync();
+            await Assertions.Expect(draftRow).ToHaveCountAsync(0);
+
+            // Touch: no hover — the trash is always there, the first line keeps room for it.
+            var phone = await _fixture.Browser!.NewContextAsync(new BrowserNewContextOptions
+            {
+                IgnoreHTTPSErrors = true,
+                BypassCSP = true,
+                ViewportSize = new ViewportSize { Width = 390, Height = 844 },
+                IsMobile = true,
+                HasTouch = true,
+            });
+            try
+            {
+                var pp = await phone.NewPageAsync();
+                await pp.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/mail");
+                var prow = pp.Locator("fb-mail-view .mv-item", new() { HasText = "Analytical engine notes" });
+                await Assertions.Expect(prow).ToBeVisibleAsync(new() { Timeout = 15000 });
+                var ptrash = prow.Locator(".mv-item-action.delete");
+                await Assertions.Expect(ptrash).ToBeVisibleAsync();
+                Assert.Equal("1", await ptrash.EvaluateAsync<string>("e => getComputedStyle(e).opacity"));
+                var whenEnd = await prow.Locator(".mv-when").EvaluateAsync<double>("e => e.getBoundingClientRect().right");
+                var trashStart = (await ptrash.BoundingBoxAsync())!.X;
+                Assert.True(whenEnd <= trashStart + 0.5, $"phone: the date ends at {whenEnd}, the trash starts at {trashStart}");
+                await pp.ScreenshotAsync(new() { Path = Shot("row-trash-phone") });
+            }
+            finally { await phone.CloseAsync(); }
+
+            Assert.Empty(errors);
+        }
+        finally
+        {
+            await page.APIRequest.DeleteAsync($"{_fixture.BaseUrl}/api/v1/spaces/{slug}?archive=false");
+            await context.CloseAsync();
+        }
+    }
+
     // The list's keys (kit 2.30): ↓ opens the next conversation, Shift+↓
     // marks, Delete asks once for the marked ones — only here or everywhere.
     [Fact]

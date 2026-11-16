@@ -249,7 +249,7 @@ class FbMailView extends HTMLElement {
         if (this._deleting?.size) page = page.filter((x) => !this._deleting.has(x.threadId));
         const pinnedIds = new Set(pinned.map((x) => x.threadId));
         this.threads = page.filter((x) => !pinnedIds.has(x.threadId));
-        this.pinned = pinned;
+        this.pinned = pinned.filter((x) => !this._deleting?.has(x.threadId));
         // One object per conversation, so a change shows in both places.
         this.best = found.filter((x) => !this._deleting?.has(x.threadId))
             .map((x) => page.find((p) => p.threadId === x.threadId) ?? x);
@@ -443,6 +443,47 @@ class FbMailView extends HTMLElement {
                 fb-mail-view .mv-marks { flex: none; display: inline-flex; gap: 4px; color: var(--text-muted); --icon-size: 13px; }
                 fb-mail-view .mv-snippet { color: var(--text-muted); font-size: 0.8125rem; }
                 fb-mail-view .mv-item-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+                /* A row's delete, as in Notes, Todos and the Calendar: the kit's
+                   .reveal-on-hover / .hover-reveal pair keeps it quiet until
+                   the row is hovered or focused, always shown on a touch
+                   screen — at the end of the first line, which keeps room
+                   for it there (the kit's halo gives it 44px). */
+                fb-mail-view .mv-item-actions {
+                    position: absolute;
+                    top: 7px;
+                    right: 8px;
+                    display: flex;
+                }
+                fb-mail-view .mv-item-action {
+                    --icon-btn-size: 22px;
+                    --icon-btn-icon: 13px;
+                    color: var(--text-muted);
+                }
+                fb-mail-view .mv-item.reveal-on-hover .mv-item-text > .mv-line:first-child { padding-right: 26px; }
+                /* Mouse: nothing reserved — the first line runs to the row's
+                   end; on hover / focus the delete lays over its end (the
+                   date) on a fade of the row's own colour. */
+                @media (hover: hover) and (pointer: fine) {
+                    fb-mail-view .mv-item { --mv-row-bg: var(--panel); }
+                    fb-mail-view .mv-item:hover { --mv-row-bg: var(--hover); }
+                    fb-mail-view .mv-item.selected { --mv-row-bg: var(--accent-tint); }
+                    fb-mail-view .mv-item.reveal-on-hover .mv-item-text > .mv-line:first-child { padding-right: 0; }
+                    fb-mail-view .mv-item-action { --icon-btn-size: 26px; --icon-btn-icon: 14px; }
+                    fb-mail-view .mv-item-actions {
+                        top: 5px;
+                        right: 6px;
+                        padding: 0 0 0 24px;
+                        border-radius: var(--radius-m);
+                        /* A tint (hover / selection) is translucent: lay it
+                           over the pane colour so the fade hides the text. */
+                        background:
+                            linear-gradient(to right, transparent, var(--mv-row-bg) 20px),
+                            linear-gradient(to right, transparent, var(--panel) 20px);
+                    }
+                    fb-mail-view .mv-item:not(:hover):not(:focus-within) .mv-item-actions { display: none; }
+                    /* The trash takes the date's place, never half of it. */
+                    fb-mail-view .mv-item.reveal-on-hover:is(:hover, :focus-within) .mv-line:first-child .mv-when { visibility: hidden; }
+                }
                 fb-mail-view .mv-editor-pane { height: 100%; overflow-y: auto; }
                 fb-mail-view .mv-empty { min-height: 60%; justify-content: center; }
                 fb-mail-view .mv-thread { padding: 24px 24px 40px; }
@@ -836,8 +877,28 @@ class FbMailView extends HTMLElement {
             tags.appendChild(chip);
         }
         if (!tags.childElementCount) tags.remove();
-        row.addEventListener("click", () => this.open(th.threadId));
+        row.addEventListener("click", (e) => { if (!e.target.closest(".mv-item-action")) this.open(th.threadId); });
+        this.addRowDelete(row, this.t("delete-more", "Delete…"), () => this.deleteThreads([th.threadId]));
         return row;
+    }
+
+    /** A row's own delete for a writer — as in Notes, Todos and the
+     *  Calendar: shown on hover (always on touch), it asks first and never
+     *  opens the row. */
+    addRowDelete(row, label, onDelete) {
+        if (!this.writable) return;
+        row.classList.add("reveal-on-hover");
+        const actions = document.createElement("div");
+        actions.className = "mv-item-actions";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "icon-btn hover-reveal danger mv-item-action delete";
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
+        btn.innerHTML = `<sac-icon name="trash"></sac-icon>`;
+        btn.addEventListener("click", (e) => { e.stopPropagation(); onDelete(); });
+        actions.appendChild(btn);
+        row.appendChild(actions);
     }
 
     // ---------------------------------------------------------- thread --
@@ -1465,7 +1526,8 @@ class FbMailView extends HTMLElement {
             row.querySelector(".mv-when").textContent = this.when(d.updatedAt);
             row.querySelector(".mv-subject").textContent = d.subject || this.t("no-subject", "(no subject)");
             row.querySelector(".mv-snippet").textContent = (d.body || "").split("\n").find((l) => l.trim()) || "";
-            row.addEventListener("click", () => this.openDraft(d.id));
+            row.addEventListener("click", (e) => { if (!e.target.closest(".mv-item-action")) this.openDraft(d.id); });
+            this.addRowDelete(row, this.t("discard", "Discard"), () => this.discardDrafts([d.id]));
             return row;
         }));
     }
@@ -1651,6 +1713,7 @@ class FbMailView extends HTMLElement {
                 ?? order.slice(0, Math.min(...at)).reverse().find((id) => !gone.has(id))
                 ?? null;
         this.threads = this.threads.filter((x) => !gone.has(x.threadId));
+        this.pinned = this.pinned.filter((x) => !gone.has(x.threadId));
         this.best = this.best.filter((x) => !gone.has(x.threadId));
         this.sel?.clear();
         this.renderList();
