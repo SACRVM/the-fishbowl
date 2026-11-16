@@ -66,6 +66,9 @@ public static class NotificationsApi
                 enabled,
                 linked = existing is not null,
                 channelEnabled = existing?.Enabled ?? false,
+                // Where the person adds the bot to their Discord (as an app of
+                // their own, no server needed) to write it a direct message.
+                addUrl = enabled ? AddUrl(token!) : null,
             });
         })
         .WithName("GetDiscordNotificationStatus")
@@ -107,6 +110,24 @@ public static class NotificationsApi
         .RequireAuthorization();
 
         return routes;
+    }
+
+    /// <summary>The bot's install link: a bot token's first segment is its
+    /// application's id, base64 — public, the same id the link carries.
+    /// Null when the token doesn't read that way.</summary>
+    public static string? AddUrl(string token)
+    {
+        var first = token.Split('.')[0];
+        if (first.Length is 0 or > 40) return null;
+        try
+        {
+            var b64 = first.Replace('-', '+').Replace('_', '/');
+            b64 = b64.PadRight(b64.Length + (4 - b64.Length % 4) % 4, '=');
+            var id = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            if (id.Length is < 15 or > 21 || !id.All(char.IsAsciiDigit)) return null;
+            return $"https://discord.com/oauth2/authorize?client_id={id}&integration_type=1&scope=applications.commands";
+        }
+        catch (FormatException) { return null; }
     }
 
     // Bearer tokens are bound to data scopes, not the account-level surface.

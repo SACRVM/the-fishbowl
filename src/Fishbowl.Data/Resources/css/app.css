@@ -120,6 +120,27 @@
     font-family: var(--font-mono);
     word-break: break-all;
 }
+/* Discord in the profile: where reminders go while Fishbowl is closed. */
+.fb-profile-discord .fb-profile-label { display: block; }
+.fb-discord-text { color: var(--text-muted); font-size: 0.85rem; margin: 0 0 0.6rem; }
+.fb-discord-text:last-child { margin-bottom: 0; }
+/* Both rows are the kit's .toolbar (its .btn sizes to its text there). */
+.fb-discord-actions { flex-wrap: wrap; }
+.fb-discord-code { margin: 0.6rem 0; }
+.fb-discord-code code {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-m);
+    background: var(--field);
+    font: 600 1rem var(--font-mono);
+    color: var(--text);
+    user-select: all;
+}
 
 /* Sign-in, setup and the pending page: the kit's .center-shell /
    .center-card. Only their form layout is Fishbowl's. */

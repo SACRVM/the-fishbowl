@@ -899,6 +899,13 @@
             // setSource switches one and resolves to the lists after it.
             sources:   ()                  => request("/me/sources"),
             setSource: (app, source, on)   => request("/me/sources", { method: "PUT", body: JSON.stringify({ app, source, on }) }),
+            // Reminders and the digest as a Discord DM (cookie only):
+            // status → { enabled, linked, channelEnabled, addUrl }; link → a
+            // one-shot { code, expiresAt } the person sends the bot as /link <code>.
+            discord: {
+                status: () => request("/account/notifications/discord/status"),
+                link:   () => request("/account/notifications/discord/link", { method: "POST" }),
+            },
         },
         // Secret vault key slots — personal only, never context-prefixed
         // (spaces have no vault). Cookie-only server-side. Used by fb.vault.

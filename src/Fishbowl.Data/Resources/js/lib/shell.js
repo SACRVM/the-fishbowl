@@ -529,6 +529,10 @@
                         ${fb.format.NAMES.map((n) => `<option value="${n}"${n === fb.format.name ? " selected" : ""}>${fb.format.example(n)}</option>`).join("")}
                     </select></span>
                 </div>
+                <div class="fb-profile-field fb-profile-discord" id="fb-discord">
+                    <div class="fb-profile-label">Discord</div>
+                    <p class="fb-discord-text">${fb.t("fb.profile.discord-loading", "Looking…")}</p>
+                </div>
             </div>`;
         // Language names come from Intl — set as text, never as markup.
         win.querySelectorAll("#fb-language option").forEach((o, i) => { o.textContent = languages[i][1]; });
@@ -565,6 +569,93 @@
         win.querySelector(".fb-profile-name").textContent  = user?.name || fb.t("fb.profile.unnamed", "Unnamed");
         win.querySelector(".fb-profile-email").textContent = user?.email || "";
         win.querySelector(".fb-profile-id").textContent    = (user?.id || "").slice(0, 8) + "…";
+        paintDiscord(win);
+    }
+
+    // Discord in the profile: where reminders and the daily digest go while
+    // Fishbowl is closed. Linking is a one-shot code the person sends the
+    // bot as /link <code> in a direct message; the window watches for the
+    // link to land while the code is good.
+    let discordWatch = null;
+    async function paintDiscord(win, justLinked = false) {
+        const box = win.querySelector("#fb-discord");
+        if (!box) return;
+        clearInterval(discordWatch);
+        discordWatch = null;
+        let status;
+        try { status = await fb.api.me.discord.status(); }
+        catch { box.querySelector(".fb-discord-text").textContent = fb.t("fb.profile.discord-unknown", "Couldn't ask."); return; }
+        if (!box.isConnected) return;
+        const text = (t) => { const p = document.createElement("p"); p.className = "fb-discord-text"; p.textContent = t; return p; };
+        const label = box.querySelector(".fb-profile-label");
+        box.replaceChildren(label);
+        if (!status.enabled) {
+            box.append(text(fb.t("fb.profile.discord-off", "Not set up on this Fishbowl yet.")));
+            if (user?.isAdmin) box.append(text(fb.t("fb.profile.discord-off-admin", "The bot's token goes into System → Integrations; the host restarts after it.")));
+            return;
+        }
+        if (status.linked) {
+            box.append(text(status.channelEnabled
+                ? fb.t("fb.profile.discord-linked", "Linked — reminders and the daily digest come as a direct message.")
+                : fb.t("fb.profile.discord-linked-off", "Linked, but its messages are turned off.")));
+            box.append(text(fb.t("fb.profile.discord-unlink", "To unlink, send the bot /unlink.")));
+            if (justLinked) window.sac?.toast?.(fb.t("fb.profile.discord-done", "Discord linked."), { kind: "success" });
+            return;
+        }
+        box.append(text(fb.t("fb.profile.discord-why", "Reminders and the daily digest as a direct message — also while Fishbowl is closed.")));
+        const actions = document.createElement("div");
+        actions.className = "toolbar fb-discord-actions";
+        if (status.addUrl) {
+            const add = document.createElement("a");
+            add.className = "btn";
+            add.href = status.addUrl;
+            add.target = "_blank";
+            add.rel = "noopener noreferrer";
+            add.textContent = fb.t("fb.profile.discord-add", "Add the bot");
+            actions.append(add);
+        }
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "btn primary";
+        link.id = "fb-discord-link";
+        link.textContent = fb.t("fb.profile.discord-link", "Link…");
+        actions.append(link);
+        box.append(actions);
+        link.addEventListener("click", async () => {
+            let made;
+            try { made = await fb.api.me.discord.link(); }
+            catch (err) {
+                window.sac?.toast?.(fb.errors.text(err, fb.t("fb.profile.discord-link-failed", "Couldn't make a code.")), { kind: "error" });
+                return;
+            }
+            const command = `/link ${made.code}`;
+            const row = document.createElement("div");
+            row.className = "toolbar fb-discord-code";
+            const code = document.createElement("code");
+            code.textContent = command;
+            const copy = document.createElement("button");
+            copy.type = "button";
+            copy.className = "btn";
+            copy.textContent = fb.t("fb.profile.discord-copy", "Copy");
+            copy.addEventListener("click", async () => {
+                try { await navigator.clipboard.writeText(command); window.sac?.toast?.(fb.t("fb.profile.discord-copied", "Copied.")); }
+                catch { /* the text is selectable */ }
+            });
+            row.append(code, copy);
+            box.replaceChildren(label,
+                text(fb.t("fb.profile.discord-send", "Send the bot this in a direct message on Discord, within 10 minutes:")),
+                row,
+                text(fb.t("fb.profile.discord-waiting", "This says so here as soon as it's linked.")));
+            // Watch for the link while the code is good and the window shows it.
+            const until = Date.parse(made.expiresAt) || Date.now() + 10 * 60_000;
+            discordWatch = setInterval(async () => {
+                if (!box.isConnected || Date.now() > until) { clearInterval(discordWatch); discordWatch = null; return; }
+                try {
+                    const now = await fb.api.me.discord.status();
+                    if (now.linked) paintDiscord(win, true);
+                } catch { /* try again on the next tick */ }
+            }, 3000);
+        });
     }
 
     // UI language: a code, or null for automatic (the browser's language
