@@ -90,6 +90,7 @@
         "range_invalid": "`to` must be after `from`, and both must be real dates.",
         "range_too_long": "A range may span at most {maxDays} days.",
         "invalid_file": "The file isn't iCalendar (.ics).",
+        "reminder_invalid": "The reminder is \"none\" or minutes before the start, at most 30 days.",
         "feed_missing": "There is no such link.",
         "invalid_source": "That isn't one of your workspaces.",
         "merge_too_large": "Together the two contacts are more than one contact holds ({field}) — trim the duplicate first.",

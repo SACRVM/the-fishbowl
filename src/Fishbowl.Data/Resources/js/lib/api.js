@@ -470,9 +470,10 @@
         // (to exclusive), and the caller's subscription links.
         e.exportUrl = () => `${base}${wsPath(ws, "/events/export")}`;
         // { preview: true } writes nothing: { events: [{ title, startAt, endAt,
-        // allDay, startDate, endDate, rRule, location, exists }], skipped }.
-        // Else { created, skipped, failed, ids }.
-        e.import = (text, tz, { preview } = {}) => request(`${wsPath(ws, "/events/import")}?tz=${encodeURIComponent(tz || "")}${preview ? "&preview=true" : ""}`,
+        // allDay, startDate, endDate, rRule, location, reminderMinutes, exists }],
+        // skipped }. Else { created, skipped, failed, ids }; { reminder } (the
+        // minutes, or "none") sets every created event's — absent: the file's.
+        e.import = (text, tz, { preview, reminder } = {}) => request(`${wsPath(ws, "/events/import")}?tz=${encodeURIComponent(tz || "")}${preview ? "&preview=true" : ""}${reminder != null ? `&reminder=${encodeURIComponent(reminder)}` : ""}`,
             { method: "POST", body: text, headers: { "Content-Type": "text/calendar; charset=utf-8" } });
         e.birthdays = (from, to) => request(`${wsPath(ws, "/events/birthdays")}?${new URLSearchParams({ from, to })}`);
         e.feeds = {

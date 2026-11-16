@@ -286,6 +286,55 @@ public class CalendarTests
         }
     }
 
+    // A reminder no preset names (an invitation's 10 minutes, an agent's)
+    // shows as itself in the editor — and a save of something else keeps it.
+    [Fact]
+    public async Task Calendar_OwnReminder_ShowsAndSurvivesASave_Test()
+    {
+        var context = await _fixture.Browser!.NewContextAsync(new BrowserNewContextOptions
+        {
+            IgnoreHTTPSErrors = true,
+            BypassCSP = true,
+            ViewportSize = new ViewportSize { Width = 1400, Height = 900 },
+        });
+        var page = await context.NewPageAsync();
+        var title = "cal-rem " + Guid.NewGuid().ToString("N")[..6];
+        string? id = null;
+        try
+        {
+            var now = DateTime.Now;
+            var startLocal = new DateTime(now.Year, now.Month, 14, 10, 0, 0, DateTimeKind.Local);
+            var res = await page.APIRequest.PostAsync(_fixture.BaseUrl + "/api/v1/events", new APIRequestContextOptions
+            {
+                DataObject = new { title, startAt = startLocal.ToUniversalTime().ToString("o"), reminderMinutes = 10 },
+            });
+            Assert.True(res.Ok, $"create failed: {res.Status}");
+            id = (await res.JsonAsync())!.Value.GetProperty("id").GetString();
+
+            await page.GotoAsync(_fixture.BaseUrl + "/#/calendar");
+            await page.Locator(".cv-agenda-item", new PageLocatorOptions { HasText = title }).First.ClickAsync();
+            var select = page.Locator("fb-calendar-view #cv-reminder");
+            await Assertions.Expect(select).ToHaveValueAsync("10");
+            Assert.Equal("10 minutes before", await select.EvaluateAsync<string>("s => s.selectedOptions[0].textContent"));
+
+            await page.Locator("fb-calendar-view #cv-title").FillAsync(title + " renamed");
+            JsonElement ev = default;
+            for (var i = 0; i < 30; i++)
+            {
+                ev = (await (await page.APIRequest.GetAsync($"{_fixture.BaseUrl}/api/v1/events/{id}")).JsonAsync())!.Value;
+                if (ev.GetProperty("title").GetString() == title + " renamed") break;
+                await page.WaitForTimeoutAsync(200);
+            }
+            Assert.Equal(title + " renamed", ev.GetProperty("title").GetString());
+            Assert.Equal(10, ev.GetProperty("reminderMinutes").GetInt32());
+        }
+        finally
+        {
+            if (id is not null) await page.APIRequest.DeleteAsync($"{_fixture.BaseUrl}/api/v1/events/{id}");
+            await context.CloseAsync();
+        }
+    }
+
     private static string Shots()
     {
         var dir = Path.Combine(Path.GetTempPath(), "cal-final2");

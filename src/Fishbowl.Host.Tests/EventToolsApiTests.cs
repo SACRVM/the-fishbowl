@@ -169,6 +169,45 @@ public class EventToolsApiTests : IClassFixture<WebApplicationFactory<Program>>,
         Assert.Equal(HttpStatusCode.Forbidden, (await As(Reader).PostAsync($"{ev}/import?preview=true", Ics(ics), Ct)).StatusCode);
     }
 
+    // The reminder Mail asks with: the preview says what the file asks for,
+    // an import sets one for every event it makes ("none" takes the file's
+    // away, no parameter keeps it), and anything else is refused before a
+    // thing is written.
+    [Fact]
+    public async Task Import_SetsTheReminder_AndThePreviewSaysTheFiles()
+    {
+        var s = await SpaceAsync();
+        var ev = $"/api/v1/spaces/{s.Slug}/events";
+        static string Invite(string uid) => "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n"
+            + $"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261001T000000Z\r\nSUMMARY:Meeting {uid}\r\n"
+            + "DTSTART:20261118T090000Z\r\nDTEND:20261118T100000Z\r\n"
+            + "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+            + "END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+        var preview = await Ok(await As(Member).PostAsync($"{ev}/import?preview=true&reminder=1440", Ics(Invite("a")), Ct));
+        Assert.Equal(15, preview.GetProperty("events")[0].GetProperty("reminderMinutes").GetInt32());
+
+        async Task<int?> ImportedReminder(string uid, string query)
+        {
+            var import = await Ok(await As(Member).PostAsync($"{ev}/import{query}", Ics(Invite(uid)), Ct));
+            var id = import.GetProperty("ids")[0].GetString();
+            var e = await Ok(await As(Owner).GetAsync($"{ev}/{id}", Ct));
+            return e.TryGetProperty("reminderMinutes", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt32() : null;
+        }
+        Assert.Equal(1440, await ImportedReminder("a", "?reminder=1440"));
+        Assert.Equal(0, await ImportedReminder("b", "?reminder=0"));
+        Assert.Null(await ImportedReminder("c", "?reminder=none"));
+        Assert.Equal(15, await ImportedReminder("d", ""));
+
+        foreach (var bad in new[] { "abc", "-5", "43201", "1.5" })
+        {
+            var refused = await As(Member).PostAsync($"{ev}/import?reminder={bad}", Ics(Invite("e")), Ct);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Contains("reminder_invalid", await refused.Content.ReadAsStringAsync(Ct));
+        }
+        Assert.Equal(4, (await Ok(await As(Owner).GetAsync(ev, Ct))).GetArrayLength());
+    }
+
     [Fact]
     public async Task Import_RefusesNonCalendars_AndReaders()
     {

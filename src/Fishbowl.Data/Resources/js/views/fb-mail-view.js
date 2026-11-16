@@ -1954,11 +1954,12 @@ class FbMailView extends HTMLElement {
         const where = this.ws === "personal"
             ? this.t("ics-into-personal", "Into your calendar:")
             : this.t("ics-into-space", "Into this space's calendar:");
-        const answer = await sac.dialog.confirm({
+        const { answer, reminder } = await this.askCalendar({
             title: fresh.length === 1
                 ? this.t("ics-add-1", "Add this event to the calendar?")
                 : this.t("ics-add-n", "Add {n} events to the calendar?", { n: fresh.length }),
             message: [where, ...lines],
+            fresh,
             buttons: [
                 { action: "cancel", label: fb.t("fb.common.cancel", "Cancel"), kind: "default" },
                 download,
@@ -1968,7 +1969,7 @@ class FbMailView extends HTMLElement {
         if (answer === "download") { this._download(m, a); return; }
         if (answer !== "add") return;
         let result;
-        try { result = await events.import(text, tz); }
+        try { result = await events.import(text, tz, { reminder }); }
         catch (err) {
             sac.toast?.(fb.errors.text(err, this.t("ics-failed", "The events couldn't be added.")), { kind: "error" });
             return;
@@ -1977,6 +1978,63 @@ class FbMailView extends HTMLElement {
         const first = result?.ids?.[0];
         sac.toast?.(n === 1 ? this.t("ics-added-1", "Added to the calendar.") : this.t("ics-added-n", "{n} events added to the calendar.", { n }),
             first ? { action: { label: "Show", labelKey: "fb.mail.ics-show", onClick: () => fb.desktop.go("calendar", "open", first, this.ws) } } : undefined);
+    }
+
+    /**
+     * The question before an .ics goes into the calendar: its events as
+     * lines, and the reminder they get — what the file says (when its new
+     * events agree; "As in the invitation" when they don't), else the one
+     * picked here last time (per browser), else none. Resolves with the
+     * button's action and the reminder for the import: minutes, "none", or
+     * undefined to keep the file's.
+     */
+    askCalendar({ title, message, fresh, buttons }) {
+        const KEY = "fb.mail.ics-reminder";
+        const own = [...new Set(fresh.map((e) => e.reminderMinutes ?? null))];
+        let last = null;
+        try { last = localStorage.getItem(KEY); } catch { }
+        const remembered = last === "none" ? null
+            : (/^\d{1,5}$/.test(last || "") && Number(last) <= 43200 ? Number(last) : undefined);   // the server's 30 days
+        const options = fb.reminders.choices(...own, remembered)
+            .map((c) => ({ value: c.minutes == null ? "none" : String(c.minutes), label: c.label }));
+        let initial;
+        if (own.length > 1) {
+            options.unshift({ value: "file", label: this.t("ics-rem-file", "As in the invitation") });
+            initial = "file";
+        } else if (own[0] != null) initial = String(own[0]);
+        else initial = remembered == null ? "none" : String(remembered);
+
+        const dlg = document.createElement("sac-dialog");
+        dlg.setAttribute("title", title);
+        dlg.buttons = buttons;
+        for (const part of message) {
+            const p = document.createElement("p");
+            p.textContent = part;
+            dlg.appendChild(p);
+        }
+        const select = document.createElement("sac-select");
+        select.id = "mv-ics-reminder";
+        select.setAttribute("label", fb.t("fb.calendar.reminder", "Reminder"));
+        select.setAttribute("size", "regular");
+        select.style.marginTop = "12px";
+        select.options = options;
+        select.value = initial;
+        dlg.appendChild(select);
+
+        return new Promise((resolve) => {
+            dlg.addEventListener("sac:action", (e) => {
+                const value = select.value || initial;
+                if (e.detail.action === "add" && value !== "file") {
+                    try { localStorage.setItem(KEY, value); } catch { }
+                }
+                dlg.addEventListener("sac:closed", () => {
+                    dlg.remove();
+                    resolve({ answer: e.detail.action, reminder: value === "file" ? undefined : value });
+                }, { once: true });
+            }, { once: true });
+            document.body.appendChild(dlg);
+            setTimeout(() => dlg.open(), 0);
+        });
     }
 
     /** One event of an .ics as a line: when (in the person's date format),

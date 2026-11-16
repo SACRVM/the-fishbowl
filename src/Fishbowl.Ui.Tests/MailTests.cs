@@ -382,8 +382,10 @@ public class MailTests
     }
 
     // An invitation's .ics first says what it would put into the calendar —
-    // nothing goes in before the question —, then in it; asked again, it is
-    // there already. The toast's Show opens the event in the Calendar.
+    // nothing goes in before the question, which also sets the reminder (the
+    // file's 15 minutes to start with) —, then in it; asked again, it is
+    // there already. The toast's Show opens the event in the Calendar, its
+    // reminder as picked.
     [Fact]
     public async Task Mail_IcsAttachment_AsksThenAddsToTheCalendar_Test()
     {
@@ -402,6 +404,11 @@ public class MailTests
             await Assertions.Expect(ask).ToBeVisibleAsync(new() { Timeout = 10000 });
             await Assertions.Expect(ask).ToContainTextAsync("Into this space's calendar:");
             await Assertions.Expect(ask).ToContainTextAsync("Board meeting · Room 4");
+            var reminder = ask.Locator("sac-select#mv-ics-reminder");
+            await Assertions.Expect(reminder.Locator("input")).ToHaveValueAsync("15 minutes before");
+            await reminder.Locator("input").ClickAsync();
+            await reminder.Locator("[role='option']", new() { HasText = "1 day before" }).ClickAsync();
+            await Assertions.Expect(reminder.Locator("input")).ToHaveValueAsync("1 day before");
             await page.ScreenshotAsync(new() { Path = Shot("ics-ask") });
             Assert.DoesNotContain("Board meeting", await (await page.APIRequest.GetAsync(events)).TextAsync());
             await ask.GetByRole(AriaRole.Button, new() { Name = "Add to calendar", Exact = true }).ClickAsync();
@@ -412,6 +419,7 @@ public class MailTests
             // Show: the event, open in the Calendar of this space.
             await toast.Locator("button.action").ClickAsync();
             await Assertions.Expect(page.Locator("fb-calendar-view #cv-title")).ToHaveValueAsync("Board meeting", new() { Timeout = 10000 });
+            await Assertions.Expect(page.Locator("fb-calendar-view #cv-reminder")).ToHaveValueAsync("1440");
             Assert.Contains($"#/space/{slug}/calendar", page.Url);
 
             // Again: it is there already — nothing to add, nothing added twice.

@@ -37,6 +37,14 @@ class FbCalendarView extends HTMLElement {
         this._loadSeq = 0;         // the newest month load — an older one landing late is dropped
     }
 
+    /** The reminder select's options (fb.reminders), "" for none — plus
+     *  `minutes` when it is no preset. */
+    static reminderOptions(minutes) {
+        const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        return fb.reminders.choices(minutes)
+            .map((c) => `<option value="${c.minutes ?? ""}">${esc(c.label)}</option>`).join("");
+    }
+
     static dayKey(d) {
         const pad = n => String(n).padStart(2, "0");
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -743,14 +751,7 @@ class FbCalendarView extends HTMLElement {
                                 <div class="cv-field">
                                     <label for="cv-reminder">${fb.t("fb.calendar.reminder", "Reminder")}</label>
                                     <span class="select cv-select-wrap"><select id="cv-reminder" class="cv-select">
-                                        <option value="">${fb.t("fb.calendar.rem-none", "No reminder")}</option>
-                                        <option value="0">${fb.t("fb.calendar.rem-start", "At start")}</option>
-                                        <option value="5">${fb.t("fb.calendar.rem-min", "{n} minutes before", { n: 5 })}</option>
-                                        <option value="15">${fb.t("fb.calendar.rem-min", "{n} minutes before", { n: 15 })}</option>
-                                        <option value="30">${fb.t("fb.calendar.rem-min", "{n} minutes before", { n: 30 })}</option>
-                                        <option value="60">${fb.t("fb.calendar.rem-hour", "1 hour before")}</option>
-                                        <option value="120">${fb.t("fb.calendar.rem-hours", "{n} hours before", { n: 2 })}</option>
-                                        <option value="1440">${fb.t("fb.calendar.rem-day", "1 day before")}</option>
+                                        ${FbCalendarView.reminderOptions()}
                                     </select></span>
                                 </div>
                                 <div class="cv-field">
@@ -1231,7 +1232,11 @@ class FbCalendarView extends HTMLElement {
             fb.format.writeInput(start, e.startAt ? new Date(e.startAt) : null);
             fb.format.writeInput(end,   e.endAt   ? new Date(e.endAt)   : null);
         }
-        this.querySelector("#cv-reminder").value = e.reminderMinutes ?? "";
+        // An event's own reminder (an import's, an agent's) gets its option,
+        // so it shows — and a save keeps it.
+        const reminder = this.querySelector("#cv-reminder");
+        reminder.innerHTML = FbCalendarView.reminderOptions(e.reminderMinutes);
+        reminder.value = e.reminderMinutes ?? "";
         this._fillRepeat(e.rRule);
         this.querySelector("#cv-location").value = e.location || "";
         this.querySelector("#cv-desc").value = e.description || "";

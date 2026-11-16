@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Fishbowl.Core;
 using Fishbowl.Core.Auth;
@@ -18,7 +19,9 @@ namespace Fishbowl.Api.Endpoints;
 //                                        an event whose UID is already here is skipped, so a file
 //                                        imports once; tz is the zone for floating times;
 //                                        &preview=true writes nothing → { events: [{ …, exists }], skipped }
-//                                        — what an import would add (Mail asks with it first)
+//                                        — what an import would add (Mail asks with it first);
+//                                        &reminder=<minutes>|none sets every created event's
+//                                        reminder (absent: the file's VALARM)
 //   GET    …/birthdays?from=&to=         the contacts' birthdays in a date range (never stored events)
 //   GET    …/feeds, POST …/feeds, DELETE …/feeds/{id}
 //                                        the caller's subscription links (cookie only)
@@ -27,6 +30,7 @@ namespace Fishbowl.Api.Endpoints;
 public static class EventToolsApi
 {
     public const int MaxImportBytes = 10 * 1024 * 1024;
+    public const int MaxReminderMinutes = 30 * 24 * 60;
 
     public static IEndpointRouteBuilder MapEventToolsApi(this IEndpointRouteBuilder routes)
     {
@@ -70,10 +74,19 @@ public static class EventToolsApi
             return Results.File(Encoding.UTF8.GetBytes(EventFormats.ToICalendar(all, t.Name)), "text/calendar; charset=utf-8", "calendar.ics");
         }).WithName($"Export{tag}Events").WithSummary("Every event as one iCalendar (.ics) file — a series once, with its rule.");
 
-        g.MapPost("/import", async (string? tz, bool? preview, HttpContext http, IEventRepository events, CancellationToken ct) =>
+        g.MapPost("/import", async (string? tz, bool? preview, string? reminder, HttpContext http, IEventRepository events, CancellationToken ct) =>
         {
             var (t, err) = await ResolveAsync(http, space, ScopeCatalog.WriteEvents, ct, write: true);
             if (err is not null) return err;
+            // reminder: minutes before the start for every event this import
+            // creates, or "none" — absent keeps what the file says (its VALARM).
+            int? reminderMinutes = null;
+            if (reminder is not null && reminder != "none")
+            {
+                if (!int.TryParse(reminder, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) || minutes > MaxReminderMinutes)
+                    return ApiErrors.BadRequest("reminder_invalid", $"reminder is \"none\" or the minutes before the start, 0 to {MaxReminderMinutes}.");
+                reminderMinutes = minutes;
+            }
             if (http.Request.ContentLength is > MaxImportBytes) return TooLarge();
             using var reader = new StreamReader(http.Request.Body, Encoding.UTF8);
             var text = await reader.ReadToEndAsync(ct);
@@ -105,6 +118,7 @@ public static class EventToolsApi
                         e.TimeZone,
                         e.Location,
                         e.Description,
+                        e.ReminderMinutes,
                         exists = e.Uid is { } uid && !seen.Add(uid),
                     }).ToList(),
                     skipped = parsed.Skipped,
@@ -116,6 +130,7 @@ public static class EventToolsApi
             foreach (var e in parsed.Events)
             {
                 if (e.Uid is { } uid && !uids.Add(uid)) { skipped++; continue; }
+                if (reminder is not null) e.ReminderMinutes = reminderMinutes;
                 try { ids.Add(await events.CreateAsync(t.Ctx, t.UserId, e, ct)); created++; }
                 catch (Exception ex) when (ex is ResourceValidationException or ArgumentException or InvalidOperationException) { failed++; }
             }

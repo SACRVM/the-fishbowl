@@ -629,6 +629,7 @@ window.sac?.i18n?.add?.("de", {
     "fb.errors.range_invalid": "„Bis“ muss nach „Von“ liegen, und beide müssen echte Daten sein.",
     "fb.errors.range_too_long": "Ein Zeitraum darf höchstens {maxDays} Tage umfassen.",
     "fb.errors.invalid_file": "Die Datei ist kein iCalendar (.ics).",
+    "fb.errors.reminder_invalid": "Die Erinnerung ist „keine“ oder Minuten vor dem Beginn, höchstens 30 Tage.",
     "fb.errors.feed_missing": "Diesen Link gibt es nicht.",
     "fb.errors.invalid_source": "Das ist keiner deiner Arbeitsbereiche.",
     "fb.errors.merge_too_large": "Zusammen sind die beiden Kontakte zu viel für einen ({field}) — kürze erst das Duplikat.",
