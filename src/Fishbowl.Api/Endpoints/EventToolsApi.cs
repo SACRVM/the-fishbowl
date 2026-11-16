@@ -14,9 +14,11 @@ namespace Fishbowl.Api.Endpoints;
 // The calendar's tools beside its CRUD (sync spec, phase 1), both workspaces
 // (/api/v1/events/… and /api/v1/spaces/<slug>/events/…):
 //   GET    …/export                      every event as one .ics file (a series once, with its rule)
-//   POST   …/import?tz=<IANA>            an .ics file as the body → { created, skipped, failed };
+//   POST   …/import?tz=<IANA>            an .ics file as the body → { created, skipped, failed, ids };
 //                                        an event whose UID is already here is skipped, so a file
-//                                        imports once; tz is the zone for floating times
+//                                        imports once; tz is the zone for floating times;
+//                                        &preview=true writes nothing → { events: [{ …, exists }], skipped }
+//                                        — what an import would add (Mail asks with it first)
 //   GET    …/birthdays?from=&to=         the contacts' birthdays in a date range (never stored events)
 //   GET    …/feeds, POST …/feeds, DELETE …/feeds/{id}
 //                                        the caller's subscription links (cookie only)
@@ -68,7 +70,7 @@ public static class EventToolsApi
             return Results.File(Encoding.UTF8.GetBytes(EventFormats.ToICalendar(all, t.Name)), "text/calendar; charset=utf-8", "calendar.ics");
         }).WithName($"Export{tag}Events").WithSummary("Every event as one iCalendar (.ics) file — a series once, with its rule.");
 
-        g.MapPost("/import", async (string? tz, HttpContext http, IEventRepository events, CancellationToken ct) =>
+        g.MapPost("/import", async (string? tz, bool? preview, HttpContext http, IEventRepository events, CancellationToken ct) =>
         {
             var (t, err) = await ResolveAsync(http, space, ScopeCatalog.WriteEvents, ct, write: true);
             if (err is not null) return err;
@@ -84,15 +86,41 @@ public static class EventToolsApi
             // An event already here (the same UID) is skipped, so a file — or
             // the app's own export — imports once.
             var uids = new HashSet<string>((await events.GetAllAsync(t!.Ctx, ct)).Select(e => e.Uid ?? ""), StringComparer.Ordinal);
+
+            // What an import would add, and what is here already — nothing written.
+            if (preview == true)
+            {
+                var seen = new HashSet<string>(uids, StringComparer.Ordinal);
+                return Results.Ok(new
+                {
+                    events = parsed.Events.Select(e => new
+                    {
+                        e.Title,
+                        e.StartAt,
+                        e.EndAt,
+                        e.AllDay,
+                        e.StartDate,
+                        e.EndDate,
+                        e.RRule,
+                        e.TimeZone,
+                        e.Location,
+                        e.Description,
+                        exists = e.Uid is { } uid && !seen.Add(uid),
+                    }).ToList(),
+                    skipped = parsed.Skipped,
+                });
+            }
+
             int created = 0, skipped = parsed.Skipped, failed = 0;
+            var ids = new List<string>();
             foreach (var e in parsed.Events)
             {
                 if (e.Uid is { } uid && !uids.Add(uid)) { skipped++; continue; }
-                try { await events.CreateAsync(t.Ctx, t.UserId, e, ct); created++; }
+                try { ids.Add(await events.CreateAsync(t.Ctx, t.UserId, e, ct)); created++; }
                 catch (Exception ex) when (ex is ResourceValidationException or ArgumentException or InvalidOperationException) { failed++; }
             }
-            return Results.Ok(new { created, skipped, failed });
-        }).WithName($"Import{tag}Events").WithSummary("Imports an iCalendar (.ics) file sent as the body; events already here (same UID) are skipped. tz = the zone for floating times.");
+            return Results.Ok(new { created, skipped, failed, ids });
+        }).WithName($"Import{tag}Events").WithSummary("Imports an iCalendar (.ics) file sent as the body; events already here (same UID) are skipped. tz = the zone for floating times; preview=true writes nothing and lists what would come in.");
 
         g.MapGet("/birthdays", async (string? from, string? to, HttpContext http, IContactRepository contacts, CancellationToken ct) =>
         {

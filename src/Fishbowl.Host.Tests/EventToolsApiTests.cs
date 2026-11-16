@@ -132,6 +132,43 @@ public class EventToolsApiTests : IClassFixture<WebApplicationFactory<Program>>,
         Assert.Equal("2026-07-06", fest.GetProperty("endDate").GetString());
     }
 
+    // Mail asks before it adds an invitation: the preview lists what would
+    // come in and what is here already, and writes nothing; the import then
+    // says which events it made.
+    [Fact]
+    public async Task ImportPreview_ListsTheEvents_WritesNothing_ThenImportGivesTheIds()
+    {
+        var s = await SpaceAsync();
+        var ev = $"/api/v1/spaces/{s.Slug}/events";
+        var ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n"
+            + "BEGIN:VEVENT\r\nUID:p1\r\nDTSTAMP:20261001T000000Z\r\nSUMMARY:Board meeting\r\nLOCATION:Room 4\r\n"
+            + "DTSTART:20261118T090000Z\r\nDTEND:20261118T100000Z\r\nEND:VEVENT\r\n"
+            + "BEGIN:VEVENT\r\nUID:p2\r\nDTSTAMP:20261001T000000Z\r\nSUMMARY:Offsite\r\n"
+            + "DTSTART;VALUE=DATE:20261201\r\nDTEND;VALUE=DATE:20261203\r\nEND:VEVENT\r\n"
+            + "END:VCALENDAR\r\n";
+
+        var preview = await Ok(await As(Member).PostAsync($"{ev}/import?preview=true", Ics(ics), Ct));
+        var listed = preview.GetProperty("events").EnumerateArray().ToList();
+        Assert.Equal(2, listed.Count);
+        var board = listed.Single(e => e.GetProperty("title").GetString() == "Board meeting");
+        Assert.Equal("Room 4", board.GetProperty("location").GetString());
+        Assert.False(board.GetProperty("exists").GetBoolean());
+        var offsite = listed.Single(e => e.GetProperty("title").GetString() == "Offsite");
+        Assert.True(offsite.GetProperty("allDay").GetBoolean());
+        Assert.Equal("2026-12-01", offsite.GetProperty("startDate").GetString());
+        Assert.Empty((await Ok(await As(Owner).GetAsync(ev, Ct))).EnumerateArray());
+
+        var import = await Ok(await As(Member).PostAsync($"{ev}/import", Ics(ics), Ct));
+        var ids = import.GetProperty("ids").EnumerateArray().Select(x => x.GetString()).ToList();
+        Assert.Equal(2, ids.Count);
+        foreach (var id in ids) await Ok(await As(Owner).GetAsync($"{ev}/{id}", Ct));
+
+        // Again: both are here already, the preview says so.
+        var again = await Ok(await As(Member).PostAsync($"{ev}/import?preview=true", Ics(ics), Ct));
+        Assert.All(again.GetProperty("events").EnumerateArray(), e => Assert.True(e.GetProperty("exists").GetBoolean()));
+        Assert.Equal(HttpStatusCode.Forbidden, (await As(Reader).PostAsync($"{ev}/import?preview=true", Ics(ics), Ct)).StatusCode);
+    }
+
     [Fact]
     public async Task Import_RefusesNonCalendars_AndReaders()
     {

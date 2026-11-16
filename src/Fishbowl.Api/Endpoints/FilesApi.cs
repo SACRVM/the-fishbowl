@@ -41,7 +41,8 @@ public static class FilesApi
     private const string SandboxCsp = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox";
     // The browser's own PDF viewer must be able to render the document, and
     // Chrome refuses to under a `sandbox` directive.
-    private const string PdfCsp = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'";
+    // Mail's attachments open a PDF the same way (MailApi).
+    internal const string PdfCsp = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

@@ -1815,14 +1815,30 @@ class FbMailView extends HTMLElement {
         // attached); a click opens one large. The rest are links. A picture
         // the browser can't draw falls back to its link.
         const pictureTypes = /^image\/(jpeg|png|gif|webp|avif|bmp)$/i;
+        // A PDF opens in Fishbowl's viewer (the browser's own, with print and
+        // download), an .ics shows what it would put into the calendar and
+        // asks (a writer's); the rest download. A modified click (a new tab,
+        // a save) keeps the link's own way.
+        const isPdf = (a) => /^application\/pdf$/i.test(a.type || "") || /\.pdf$/i.test(a.name || "");
+        const isIcs = (a) => /^(text\/calendar|application\/ics)$/i.test(a.type || "") || /\.ics$/i.test(a.name || "");
         const linkTo = (a) => {
             const link = document.createElement("a");
             link.className = "mv-att";
             link.href = this.api.attachmentUrl(m.id, a.index);
             link.setAttribute("download", a.name || "");
-            link.innerHTML = `<sac-icon name="attachment"></sac-icon><span></span><span class="muted"></span>`;
+            const pdf = isPdf(a), ics = isIcs(a) && this.writable;
+            link.innerHTML = `<sac-icon name="${pdf ? "document" : ics ? "calendar" : "attachment"}"></sac-icon><span></span><span class="muted"></span>`;
             link.children[1].textContent = a.name || this.t("attachment", "Attachment");
             link.children[2].textContent = a.size ? fb.accounts?.formatBytes?.(a.size) ?? "" : "";
+            if (pdf || ics) {
+                link.title = pdf ? this.t("open-pdf", "Open") : this.t("ics-add-title", "Add to the calendar…");
+                link.addEventListener("click", (e) => {
+                    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    if (pdf) this.openPdf(m, a);
+                    else this.offerCalendar(m, a);
+                });
+            }
             return link;
         };
         const pictureOf = (a) => {
@@ -1884,6 +1900,107 @@ class FbMailView extends HTMLElement {
         }
         // Everything else under the text.
         body.append(...boxOf(all.filter((a) => !placed.has(a))));
+    }
+
+    /** A PDF attachment in Fishbowl's file viewer: the browser's own viewer
+     *  with print and download, in a window over the app — never a tab. */
+    openPdf(m, a) {
+        const name = a.name || this.t("attachment", "Attachment");
+        fb.fileViewer.open({
+            source: { url: this.api.attachmentUrl(m.id, a.index, { inline: true, name }), type: "application/pdf", name, size: a.size },
+            download: this.api.attachmentUrl(m.id, a.index),
+        });
+    }
+
+    /** Saves an attachment as the link would. */
+    _download(m, a) {
+        const link = document.createElement("a");
+        link.href = this.api.attachmentUrl(m.id, a.index);
+        link.download = a.name || "";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+    }
+
+    /**
+     * An .ics attachment (an invitation): first what it would put into this
+     * workspace's calendar — and what is there already —, then, when asked
+     * to, in it. Nothing goes in without the question.
+     */
+    async offerCalendar(m, a) {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const events = fb.api.events.in(this.ws);
+        let text, preview;
+        try {
+            text = await this.api.attachmentText(m.id, a.index);
+            preview = await events.import(text, tz, { preview: true });
+        } catch (err) {
+            sac.toast?.(fb.errors.text(err, this.t("ics-unreadable", "That calendar file couldn't be read.")), { kind: "error" });
+            return;
+        }
+        const list = preview?.events || [];
+        const fresh = list.filter((e) => !e.exists);
+        const lines = list.map((e) => this.eventLine(e) + (e.exists ? ` — ${this.t("ics-already", "already in the calendar")}` : ""));
+        const download = { action: "download", label: this.t("download", "Download"), kind: "default" };
+        if (!fresh.length) {
+            const answer = await sac.dialog.confirm({
+                title: list.length ? this.t("ics-all-there", "Already in the calendar") : this.t("ics-empty", "No events in this file"),
+                message: lines.length ? lines : [this.t("ics-empty-msg", "There is nothing in it to put into the calendar.")],
+                buttons: [download, { action: "ok", label: sac.t?.("dialog.ok", "OK") ?? "OK", kind: "primary" }],
+            });
+            if (answer === "download") this._download(m, a);
+            return;
+        }
+        const where = this.ws === "personal"
+            ? this.t("ics-into-personal", "Into your calendar:")
+            : this.t("ics-into-space", "Into this space's calendar:");
+        const answer = await sac.dialog.confirm({
+            title: fresh.length === 1
+                ? this.t("ics-add-1", "Add this event to the calendar?")
+                : this.t("ics-add-n", "Add {n} events to the calendar?", { n: fresh.length }),
+            message: [where, ...lines],
+            buttons: [
+                { action: "cancel", label: fb.t("fb.common.cancel", "Cancel"), kind: "default" },
+                download,
+                { action: "add", label: this.t("ics-add", "Add to calendar"), kind: "primary" },
+            ],
+        });
+        if (answer === "download") { this._download(m, a); return; }
+        if (answer !== "add") return;
+        let result;
+        try { result = await events.import(text, tz); }
+        catch (err) {
+            sac.toast?.(fb.errors.text(err, this.t("ics-failed", "The events couldn't be added.")), { kind: "error" });
+            return;
+        }
+        const n = result?.created ?? 0;
+        const first = result?.ids?.[0];
+        sac.toast?.(n === 1 ? this.t("ics-added-1", "Added to the calendar.") : this.t("ics-added-n", "{n} events added to the calendar.", { n }),
+            first ? { action: { label: "Show", labelKey: "fb.mail.ics-show", onClick: () => fb.desktop.go("calendar", "open", first, this.ws) } } : undefined);
+    }
+
+    /** One event of an .ics as a line: when (in the person's date format),
+     *  what, where — an all-day one by its dates, never through UTC. */
+    eventLine(e) {
+        const day = (d) => `${fb.format.weekday(d)} ${fb.format.date(d)}`;
+        let when;
+        if (e.allDay && e.startDate) {
+            const local = (s) => { const [y, mo, d] = s.split("-").map(Number); return new Date(y, mo - 1, d); };
+            const start = local(e.startDate);
+            const last = e.endDate ? local(e.endDate) : null;
+            if (last) last.setDate(last.getDate() - 1);   // the end date is exclusive
+            when = `${last && last > start ? `${day(start)} – ${day(last)}` : day(start)}, ${fb.t("fb.calendar.all-day-short", "all day")}`;
+        } else {
+            const start = new Date(e.startAt);
+            const end = e.endAt ? new Date(e.endAt) : null;
+            when = `${day(start)}, ${fb.format.time(start)}`;
+            if (end && end > start)
+                when += end.toDateString() === start.toDateString() ? `–${fb.format.time(end)}` : ` – ${day(end)}, ${fb.format.time(end)}`;
+        }
+        const parts = [when, e.title || this.t("no-subject", "(no subject)")];
+        if (e.location) parts.push(e.location);
+        if (e.rRule) parts.push(this.t("ics-repeats", "repeats"));
+        return parts.join(" · ");
     }
 
     /** "dark" or "light", from the page's actual background — whatever set it. */

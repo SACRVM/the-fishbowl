@@ -419,10 +419,13 @@
             // The tags mail carries: [{ name, count, source }] — each account's
             // source tag (system-given) first.
             tags: ()               => request(p("/mail/tags")),
-            // { inline: true }: a picture to show (the server sniffs it; anything
-            // else still comes as a download).
-            attachmentUrl: (mid, index, { inline } = {}) =>
-                `${base}${p(`/mail/messages/${id(mid)}/attachments/${index}`)}${inline ? "?inline=true" : ""}`,
+            // { inline: true }: a picture or a PDF to show (the server sniffs
+            // it; anything else still comes as a download). `name` only titles
+            // the URL — a PDF viewer shows it instead of the index.
+            attachmentUrl: (mid, index, { inline, name } = {}) =>
+                `${base}${p(`/mail/messages/${id(mid)}/attachments/${index}${name ? `/${encodeURIComponent(name)}` : ""}`)}${inline ? "?inline=true" : ""}`,
+            // An attachment's bytes as text (an .ics to look into).
+            attachmentText: (mid, index) => request(p(`/mail/messages/${id(mid)}/attachments/${index}`)),
             // The HTML body as a sandboxed page of its own (MailApi): no script,
             // nothing remote unless `images`; a plain mail in the app's
             // `theme` ("dark" | "light").
@@ -466,7 +469,10 @@
         // for floating times), the contacts' birthdays between two date keys
         // (to exclusive), and the caller's subscription links.
         e.exportUrl = () => `${base}${wsPath(ws, "/events/export")}`;
-        e.import = (text, tz) => request(`${wsPath(ws, "/events/import")}?tz=${encodeURIComponent(tz || "")}`,
+        // { preview: true } writes nothing: { events: [{ title, startAt, endAt,
+        // allDay, startDate, endDate, rRule, location, exists }], skipped }.
+        // Else { created, skipped, failed, ids }.
+        e.import = (text, tz, { preview } = {}) => request(`${wsPath(ws, "/events/import")}?tz=${encodeURIComponent(tz || "")}${preview ? "&preview=true" : ""}`,
             { method: "POST", body: text, headers: { "Content-Type": "text/calendar; charset=utf-8" } });
         e.birthdays = (from, to) => request(`${wsPath(ws, "/events/birthdays")}?${new URLSearchParams({ from, to })}`);
         e.feeds = {

@@ -109,6 +109,16 @@ internal sealed class SampleMailbox : IMailbox
                 "<meta name=\"color-scheme\" content=\"light dark\"><style>.card{background-color:#ffffff}.t{color:#191c1f}" +
                 "@media (prefers-color-scheme: dark){.card{background-color:#262626 !important}.t{color:#ffffff !important}}</style>" +
                 "<div class=\"card\"><p class=\"t\">The old project is done.</p></div>");
+            // An invitation with its .ics, as calendars send one (METHOD:REQUEST): a
+            // week from now, 09:00–10:00 UTC. Archived, so the inbox's counts stay.
+            var meeting = (now + TimeSpan.FromDays(7)).UtcDateTime.Date.AddHours(9);
+            var invite = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Sample//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n"
+                + "UID:board-meeting@example.org\r\nDTSTAMP:20261101T000000Z\r\nSUMMARY:Board meeting\r\nLOCATION:Room 4\r\n"
+                + $"DTSTART:{meeting:yyyyMMdd'T'HHmmss'Z'}\r\nDTEND:{meeting.AddHours(1):yyyyMMdd'T'HHmmss'Z'}\r\n"
+                + "END:VEVENT\r\nEND:VCALENDAR\r\n";
+            Add("Archive", "invite-1@example.org", null, [], new MailAddress("Events Team", "events@example.org"), self, "Invitation: Board meeting",
+                TimeSpan.FromDays(10), true, "You're invited. The details are in the attached file.",
+                file: ("invite.ics", "text/calendar", Encoding.UTF8.GetBytes(invite)));
             for (var i = 1; i <= 30; i++)
                 Add("Archive", $"digest-{i}@example.com", null, [], new MailAddress("Digest", "digest@example.com"), self, $"Digest #{i}",
                     TimeSpan.FromDays(60 + i), true, $"Digest number {i}.");

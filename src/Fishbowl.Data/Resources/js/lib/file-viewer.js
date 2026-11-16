@@ -13,8 +13,10 @@
  *     files — fb.api.files.in(<workspace>); entry — its stat, when the
  *     caller has it. The same file again brings its window to the front.
  *   fb.fileViewer.open({ source: { url, type, name, size }, download? })
- *     anything else the page can fetch (a mail's picture) in the quick look;
- *     download — the URL its Download button saves (default: url).
+ *     anything else the page can fetch (a mail's picture or PDF): a PDF in
+ *     the browser's viewer as above (url must serve it inline), the rest in
+ *     the quick look; download — the URL its Download button saves
+ *     (default: url).
  */
 (function () {
     const fb = window.fb;
@@ -27,7 +29,14 @@
             const key = `url|${source.url}`;
             const existing = open.get(key);
             if (existing?.isConnected) { existing.bringToFront?.(); return existing; }
-            return place(key, source.name, false, (win) => look(win, source, download || source.url, source.name));
+            const pdf = isPdf(source);
+            if (pdf && navigator.pdfViewerEnabled === false) {
+                window.open(source.url, "_blank", "noopener");
+                return null;
+            }
+            return place(key, source.name, pdf, (win) => pdf
+                ? frame(win, source.url, source.name)
+                : look(win, source, download || source.url, source.name));
         }
         entry = entry || await files.stat(path);
         path = entry.path || path;
@@ -42,16 +51,20 @@
         }
 
         return place(key, entry.name, pdf, (win) => {
-            if (pdf) {
-                const frame = document.createElement("iframe");
-                frame.src = files.contentUrl(path, { inline: true });
-                frame.title = entry.name;
-                win.appendChild(frame);
-            } else {
+            if (pdf) frame(win, files.contentUrl(path, { inline: true }), entry.name);
+            else {
                 look(win, { url: files.contentUrl(path), type: entry.mime || entry.type || "", name: entry.name, size: entry.size },
                     files.contentUrl(path), entry.name);
             }
         });
+    }
+
+    /** A PDF in the browser's own viewer: a same-origin, unsandboxed frame on its inline URL. */
+    function frame(win, url, name) {
+        const f = document.createElement("iframe");
+        f.src = url;
+        f.title = name || "";
+        win.appendChild(f);
     }
 
     /** The kit's quick look on a source in the window, with Download in its actions. */

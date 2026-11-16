@@ -15,9 +15,9 @@ public class MailTests
 
     private static string Shot(string name) => Path.Combine(Path.GetTempPath(), $"mail-{name}.png");
 
-    private async Task<(IBrowserContext Context, IPage Page, string Slug, string Api)> SpaceWithMailAsync(int width = 1400, int height = 900)
+    private async Task<(IBrowserContext Context, IPage Page, string Slug, string Api)> SpaceWithMailAsync(int width = 1400, int height = 900, IBrowser? browser = null)
     {
-        var context = await _fixture.Browser!.NewContextAsync(new BrowserNewContextOptions
+        var context = await (browser ?? _fixture.Browser!).NewContextAsync(new BrowserNewContextOptions
         {
             IgnoreHTTPSErrors = true,
             BypassCSP = true,
@@ -341,6 +341,90 @@ public class MailTests
             await Assertions.Expect(news).ToHaveClassAsync(new System.Text.RegularExpressions.Regex(@"\bselected\b"));
             await Assertions.Expect(page.Locator("fb-mail-view .mv-thread")).ToBeVisibleAsync();
             await page.ScreenshotAsync(new() { Path = Shot("deleted") });
+        }
+        finally
+        {
+            await page.APIRequest.DeleteAsync($"{_fixture.BaseUrl}/api/v1/spaces/{slug}?archive=false");
+            await context.CloseAsync();
+        }
+    }
+
+    // A PDF attachment opens in Fishbowl's file viewer — the browser's own
+    // viewer in a window, never a tab (full Chromium: the headless shell has
+    // no PDF viewer and would get a tab).
+    [Fact]
+    public async Task Mail_PdfAttachment_OpensInTheViewer_InChromium_Test()
+    {
+        await using var browser = await _fixture.Playwright!.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = true, Channel = "chromium" });
+        var (context, page, slug, _) = await SpaceWithMailAsync(browser: browser);
+        try
+        {
+            await page.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/mail");
+            await page.Locator("fb-mail-view .mv-item", new() { HasText = "Your invoice" }).ClickAsync(new() { Timeout = 15000 });
+            await page.Locator("fb-mail-view .mv-att", new() { HasText = "invoice.pdf" }).ClickAsync();
+            var win = page.Locator("sac-window.fb-file-viewer.pdf");
+            await Assertions.Expect(win).ToHaveAttributeAsync("title", "invoice.pdf", new() { Timeout = 10000 });
+            // The URL ends in the file's name: Chrome's viewer titles itself from it.
+            await Assertions.Expect(win.Locator("iframe")).ToHaveAttributeAsync("src",
+                new System.Text.RegularExpressions.Regex("/mail/messages/[^/]+/attachments/0/invoice\\.pdf\\?inline=true$"));
+            await Assertions.Expect(page.FrameLocator("sac-window.fb-file-viewer iframe")
+                .Locator("embed[type='application/pdf'], embed[type='application/x-google-chrome-pdf']").First)
+                .ToBeAttachedAsync(new() { Timeout = 10000 });
+            Assert.Single(context.Pages);
+            await page.WaitForTimeoutAsync(500);   // the window's opening animation
+            await page.ScreenshotAsync(new() { Path = Shot("pdf") });
+        }
+        finally
+        {
+            await page.APIRequest.DeleteAsync($"{_fixture.BaseUrl}/api/v1/spaces/{slug}?archive=false");
+            await context.CloseAsync();
+        }
+    }
+
+    // An invitation's .ics first says what it would put into the calendar —
+    // nothing goes in before the question —, then in it; asked again, it is
+    // there already. The toast's Show opens the event in the Calendar.
+    [Fact]
+    public async Task Mail_IcsAttachment_AsksThenAddsToTheCalendar_Test()
+    {
+        var (context, page, slug, _) = await SpaceWithMailAsync();
+        try
+        {
+            var events = $"{_fixture.BaseUrl}/api/v1/spaces/{slug}/events";
+            await page.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/mail");
+            await Assertions.Expect(page.Locator("fb-mail-view .mv-item").First).ToBeVisibleAsync(new() { Timeout = 15000 });
+            await page.Locator("fb-mail-view #mv-tabs sac-tab[name='archived']").ClickAsync();
+            await page.Locator("fb-mail-view .mv-item", new() { HasText = "Invitation: Board meeting" }).ClickAsync();
+            var ics = page.Locator("fb-mail-view .mv-att", new() { HasText = "invite.ics" });
+            await ics.ClickAsync();
+
+            var ask = page.Locator("sac-dialog[title='Add this event to the calendar?']");
+            await Assertions.Expect(ask).ToBeVisibleAsync(new() { Timeout = 10000 });
+            await Assertions.Expect(ask).ToContainTextAsync("Into this space's calendar:");
+            await Assertions.Expect(ask).ToContainTextAsync("Board meeting · Room 4");
+            await page.ScreenshotAsync(new() { Path = Shot("ics-ask") });
+            Assert.DoesNotContain("Board meeting", await (await page.APIRequest.GetAsync(events)).TextAsync());
+            await ask.GetByRole(AriaRole.Button, new() { Name = "Add to calendar", Exact = true }).ClickAsync();
+            var toast = page.Locator("#sac-toast-stack .toast").Filter(new() { HasText = "Added to the calendar." });
+            await Assertions.Expect(toast).ToBeVisibleAsync();
+            Assert.Contains("Board meeting", await (await page.APIRequest.GetAsync(events)).TextAsync());
+
+            // Show: the event, open in the Calendar of this space.
+            await toast.Locator("button.action").ClickAsync();
+            await Assertions.Expect(page.Locator("fb-calendar-view #cv-title")).ToHaveValueAsync("Board meeting", new() { Timeout = 10000 });
+            Assert.Contains($"#/space/{slug}/calendar", page.Url);
+
+            // Again: it is there already — nothing to add, nothing added twice.
+            await page.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/mail");
+            await page.Locator("fb-mail-view #mv-tabs sac-tab[name='archived']").ClickAsync();
+            await page.Locator("fb-mail-view .mv-item", new() { HasText = "Invitation: Board meeting" }).ClickAsync(new() { Timeout = 15000 });
+            await ics.ClickAsync();
+            var there = page.Locator("sac-dialog[title='Already in the calendar']");
+            await Assertions.Expect(there).ToContainTextAsync("already in the calendar", new() { Timeout = 10000 });
+            await there.GetByRole(AriaRole.Button, new() { Name = "OK", Exact = true }).ClickAsync();
+            var all = (await (await page.APIRequest.GetAsync(events)).JsonAsync())!.Value.EnumerateArray()
+                .Count(e => e.GetProperty("title").GetString() == "Board meeting");
+            Assert.Equal(1, all);
         }
         finally
         {
@@ -1112,7 +1196,7 @@ public class MailTests
             var win = page.Locator("#fb-mail-accounts");
             await Assertions.Expect(win.Locator(".fb-mail-account")).ToHaveCountAsync(1);
             await Assertions.Expect(win.Locator(".fb-mail-account .fb-row-name")).ToHaveTextAsync("Sample");
-            await Assertions.Expect(win.Locator(".fb-mail-account-state")).ToContainTextAsync("36 messages");
+            await Assertions.Expect(win.Locator(".fb-mail-account-state")).ToContainTextAsync("37 messages");
             await page.ScreenshotAsync(new() { Path = Shot("accounts") });
 
             await win.Locator(".wa-bar button").ClickAsync();

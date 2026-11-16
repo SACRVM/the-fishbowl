@@ -726,9 +726,10 @@ public class MailApiTests : IClassFixture<WebApplicationFactory<Program>>, IDisp
     }
 
     // A picture shown under the text (inline=true) comes as the image its
-    // bytes say it is — and only then: the PDF stays a download.
+    // bytes say it is — and only then; a PDF opens in the browser's own
+    // viewer (its policy, as in Files), anything else stays a download.
     [Fact]
-    public async Task Attachment_Inline_IsAPictureOnlyWhenItsBytesAreOne()
+    public async Task Attachment_Inline_IsAPictureOrAPdf_OnlyWhenItsBytesSaySo()
     {
         var c = Fresh();
         await SyncedAccountAsync(c, P);
@@ -751,8 +752,23 @@ public class MailApiTests : IClassFixture<WebApplicationFactory<Program>>, IDisp
 
         var invoice = (await Messages(c, P, ThreadIdOf(await Threads(c, P), "Your invoice")))[0].GetProperty("id").GetString();
         var pdf = await c.GetAsync($"{P}/messages/{invoice}/attachments/0?inline=true", Ct);
-        Assert.Equal("attachment", pdf.Content.Headers.ContentDisposition?.DispositionType);
-        Assert.Equal("application/octet-stream", pdf.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("inline", pdf.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("nosniff", pdf.Headers.GetValues("X-Content-Type-Options").Single());
+        // The viewer must render: no sandbox, nothing remote, no script.
+        var csp = pdf.Headers.GetValues("Content-Security-Policy").Single();
+        Assert.DoesNotContain("sandbox", csp);
+        Assert.Contains("default-src 'none'", csp);
+        Assert.StartsWith("%PDF", Encoding.ASCII.GetString(await pdf.Content.ReadAsByteArrayAsync(Ct)));
+
+        // The name as the last segment only titles the URL (a PDF viewer shows it).
+        var named = await c.GetAsync($"{P}/messages/{invoice}/attachments/0/invoice.pdf?inline=true", Ct);
+        Assert.Equal("application/pdf", named.Content.Headers.ContentType?.MediaType);
+
+        var download = await c.GetAsync($"{P}/messages/{invoice}/attachments/0", Ct);
+        Assert.Equal("attachment", download.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("application/octet-stream", download.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("sandbox", download.Headers.GetValues("Content-Security-Policy").Single());
     }
 
     // ---- 5. tags ----
