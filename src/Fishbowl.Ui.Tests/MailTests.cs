@@ -381,6 +381,95 @@ public class MailTests
         }
     }
 
+    // An attachment goes into the space's Files straight from the mail
+    // server, never through the device: the chip's folder button opens the
+    // kit's save dialog over the space's Files — a new folder and a name of
+    // one's own there —, the next save starts in that folder and asks before
+    // it replaces; the menu and a picture's viewer offer the same, and the
+    // toast's Show opens Files at the folder.
+    [Fact]
+    public async Task Mail_Attachment_SavesToFiles_InAFolderOfYourChoice_Test()
+    {
+        var (context, page, slug, _) = await SpaceWithMailAsync();
+        var errors = new List<string>();
+        page.PageError += (_, e) => errors.Add(e);
+        try
+        {
+            var files = $"{_fixture.BaseUrl}/api/v1/spaces/{slug}/files";
+            await page.GotoAsync($"{_fixture.BaseUrl}/#/space/{slug}/mail");
+            var rows = page.Locator("fb-mail-view .mv-item");
+            await rows.Filter(new() { HasText = "Your invoice" }).ClickAsync(new() { Timeout = 15000 });
+            var chip = page.Locator("fb-mail-view .mv-att-item", new() { HasText = "invoice.pdf" });
+            await chip.Locator(".mv-att-save").HoverAsync();
+            await page.ScreenshotAsync(new() { Path = Shot("save-chip") });
+            await chip.Locator(".mv-att-save").ClickAsync();
+
+            var dialog = page.Locator("sac-dialog.sac-files-dialog");
+            await Assertions.Expect(dialog).ToHaveAttributeAsync("title", "Save to Files");
+            var name = dialog.Locator("#sac-files-name");
+            await Assertions.Expect(name).ToHaveValueAsync("invoice.pdf");
+            await Assertions.Expect(dialog.Locator(".sac-files-device")).ToHaveCountAsync(0);   // Download is that
+            // A new folder (the dialog goes into it), then a name of one's own — the type stays.
+            await dialog.Locator("sac-file-browser button.mk").ClickAsync();
+            var folderName = dialog.Locator("sac-file-browser .new-folder input");
+            await folderName.FillAsync("Bills");
+            await folderName.PressAsync("Enter");
+            await Assertions.Expect(dialog.Locator("sac-file-browser")).ToHaveJSPropertyAsync("path", "Bills");
+            await name.FillAsync("Invoice March");
+            await page.ScreenshotAsync(new() { Path = Shot("save-files") });
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
+            var toast = page.Locator("#sac-toast-stack .toast").Filter(new() { HasText = "Saved to Files: Bills/Invoice March.pdf" });
+            await Assertions.Expect(toast).ToBeVisibleAsync(new() { Timeout = 10000 });
+            var saved = await page.APIRequest.GetAsync($"{files}/content?path=" + Uri.EscapeDataString("Bills/Invoice March.pdf"));
+            Assert.True(saved.Ok, await saved.TextAsync());
+            Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(await saved.BodyAsync()));
+
+            // Again, from the chip's menu: it starts in Bills and asks before it replaces.
+            await chip.Locator(".mv-att").ClickAsync(new() { Button = MouseButton.Right });
+            var menu = page.Locator("sac-menu.sac-context-menu[open]");
+            await Assertions.Expect(menu.Locator("button[data-action]", new() { HasText = "Download" })).ToBeVisibleAsync();
+            await menu.Locator("button[data-action]", new() { HasText = "Save to Files…" }).ClickAsync();
+            await Assertions.Expect(dialog.Locator("sac-file-browser")).ToHaveJSPropertyAsync("path", "Bills");
+            await name.FillAsync("Invoice March.pdf");
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
+            var replace = page.Locator("sac-dialog[title='Replace this file?']");
+            await Assertions.Expect(replace).ToBeVisibleAsync();
+            await replace.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+            await Assertions.Expect(replace).ToHaveCountAsync(0);   // back in the save dialog, nothing replaced
+            await Assertions.Expect(name).ToHaveValueAsync("Invoice March.pdf");
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+            await Assertions.Expect(dialog).ToHaveCountAsync(0);
+
+            // A picture: its viewer has Save to Files beside Download.
+            await rows.Filter(new() { HasText = "Analytical engine notes" }).ClickAsync();
+            await page.Locator("fb-mail-view .mv-picture").First.ClickAsync();
+            var viewer = page.Locator("sac-window.fb-file-viewer");
+            var viewerSave = viewer.GetByRole(AriaRole.Button, new() { Name = "Save to Files…" });
+            await Assertions.Expect(viewerSave).ToBeVisibleAsync();
+            await page.WaitForTimeoutAsync(400);   // the window's opening animation
+            await page.ScreenshotAsync(new() { Path = Shot("save-viewer") });
+            await viewerSave.ClickAsync();
+            await Assertions.Expect(name).ToHaveValueAsync("store.png");
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
+            toast = page.Locator("#sac-toast-stack .toast").Filter(new() { HasText = "Saved to Files: Bills/store.png" });
+            await Assertions.Expect(toast).ToBeVisibleAsync(new() { Timeout = 10000 });
+            Assert.True((await page.APIRequest.GetAsync($"{files}/stat?path=" + Uri.EscapeDataString("Bills/store.png"))).Ok);
+
+            // Show: Files, at that folder of this space.
+            await viewer.Locator("#window-close-btn").ClickAsync();
+            await Assertions.Expect(viewer).ToHaveCountAsync(0);
+            await toast.Locator("button.action").ClickAsync();
+            await Assertions.Expect(page.Locator("fb-files-view")).ToBeVisibleAsync(new() { Timeout = 10000 });
+            Assert.EndsWith($"#/space/{slug}/files/Bills", page.Url);
+            Assert.Empty(errors);
+        }
+        finally
+        {
+            await page.APIRequest.DeleteAsync($"{_fixture.BaseUrl}/api/v1/spaces/{slug}?archive=false");
+            await context.CloseAsync();
+        }
+    }
+
     // An invitation's .ics first says what it would put into the calendar —
     // nothing goes in before the question, which also sets the reminder (the
     // file's 15 minutes to start with) —, then in it; asked again, it is

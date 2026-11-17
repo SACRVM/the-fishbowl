@@ -771,6 +771,64 @@ public class MailApiTests : IClassFixture<WebApplicationFactory<Program>>, IDisp
         Assert.Equal("sandbox", download.Headers.GetValues("Content-Security-Policy").Single());
     }
 
+    // Save to Files: from the mail server straight into the workspace's
+    // Files under the name asked for (missing folders made); a file already
+    // there only with replace, a folder never; Files' rules hold; a key needs
+    // read:mail and write:files; a space's Reader saves nothing.
+    [Fact]
+    public async Task Attachment_SavedToFiles_UnderTheNameAsked_ReplacingOnlyWhenAsked()
+    {
+        const string user = "mail_save";
+        using (var db = _db.CreateSystemConnection())
+            db.Execute("INSERT OR IGNORE INTO users(id, name, email, created_at) VALUES (@id, 'S', 'save@example.com', @now)",
+                new { id = user, now = DateTime.UtcNow.ToString("o") });
+        var c = As(user);
+        await SyncedAccountAsync(c, P);
+        var msgId = (await Messages(c, P, ThreadIdOf(await Threads(c, P), "Your invoice")))[0].GetProperty("id").GetString();
+        var save = $"{P}/messages/{msgId}/attachments/0/save";
+        const string path = "Bills/2026/Invoice March.pdf";
+
+        var r = await c.PostAsJsonAsync(save, new { path }, Ct);
+        Assert.Equal(HttpStatusCode.Created, r.StatusCode);
+        Assert.Equal(path, (await Json(r)).GetProperty("path").GetString());
+        var content = await c.GetAsync("/api/v1/files/content?path=" + Uri.EscapeDataString(path), Ct);
+        Assert.Equal(HttpStatusCode.OK, content.StatusCode);
+        Assert.StartsWith("%PDF", Encoding.ASCII.GetString(await content.Content.ReadAsByteArrayAsync(Ct)));
+
+        // Already there: replaced only when asked; a folder never.
+        r = await c.PostAsJsonAsync(save, new { path }, Ct);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Equal("name_exists", await ErrorOf(r));
+        Assert.Equal(HttpStatusCode.OK, (await c.PostAsJsonAsync(save, new { path, replace = true }, Ct)).StatusCode);
+        r = await c.PostAsJsonAsync(save, new { path = "Bills/2026", replace = true }, Ct);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+
+        // Files' rules: a name, a real one, no app code in the personal workspace.
+        Assert.Equal("path_required", await ErrorOf(await c.PostAsJsonAsync(save, new { path = " " }, Ct)));
+        Assert.Equal("invalid_name", await ErrorOf(await c.PostAsJsonAsync(save, new { path = "../x.pdf" }, Ct)));
+        Assert.Equal("apps_space_only", await ErrorOf(await c.PostAsJsonAsync(save, new { path = ".apps/x.pdf" }, Ct)));
+        Assert.Equal(HttpStatusCode.NotFound, (await c.PostAsJsonAsync($"{P}/messages/{msgId}/attachments/5/save", new { path = "y.pdf" }, Ct)).StatusCode);
+
+        // A key: reading mail alone isn't writing files, nor the other way round.
+        var mailOnly = await KeyAsync(user, ContextRef.User(user), "read:mail", "write:mail");
+        Assert.Equal(HttpStatusCode.Forbidden, (await mailOnly.PostAsJsonAsync(save, new { path = "k.pdf" }, Ct)).StatusCode);
+        var filesOnly = await KeyAsync(user, ContextRef.User(user), "read:files", "write:files");
+        Assert.Equal(HttpStatusCode.Forbidden, (await filesOnly.PostAsJsonAsync(save, new { path = "k.pdf" }, Ct)).StatusCode);
+        var both = await KeyAsync(user, ContextRef.User(user), "read:mail", "write:files");
+        Assert.Equal(HttpStatusCode.Created, (await both.PostAsJsonAsync(save, new { path = "k.pdf" }, Ct)).StatusCode);
+
+        // A space: a Member saves into the space's Files, a Reader doesn't.
+        var (_, sp) = await SpaceAsync();
+        await SyncedAccountAsync(As(Owner), sp);
+        var spaceMsg = (await Messages(As(Owner), sp, ThreadIdOf(await Threads(As(Owner), sp), "Your invoice")))[0].GetProperty("id").GetString();
+        var spaceSave = $"{sp}/messages/{spaceMsg}/attachments/0/save";
+        Assert.Equal(HttpStatusCode.Forbidden, (await As(Reader).PostAsJsonAsync(spaceSave, new { path = "r.pdf" }, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await As(Member).PostAsJsonAsync(spaceSave, new { path = "m.pdf" }, Ct)).StatusCode);
+        var files = sp[..^"/mail".Length] + "/files/stat?path=m.pdf";
+        Assert.Equal(HttpStatusCode.OK, (await As(Member).GetAsync(files, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/api/v1/files/stat?path=m.pdf", Ct)).StatusCode);
+    }
+
     // ---- 5. tags ----
 
     [Fact]

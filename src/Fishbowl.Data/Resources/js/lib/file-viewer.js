@@ -12,11 +12,13 @@
  *   fb.fileViewer.open({ files, path, entry? })
  *     files — fb.api.files.in(<workspace>); entry — its stat, when the
  *     caller has it. The same file again brings its window to the front.
- *   fb.fileViewer.open({ source: { url, type, name, size }, download? })
+ *   fb.fileViewer.open({ source: { url, type, name, size }, download?, actions? })
  *     anything else the page can fetch (a mail's picture or PDF): a PDF in
  *     the browser's viewer as above (url must serve it inline), the rest in
  *     the quick look; download — the URL its Download button saves
- *     (default: url).
+ *     (default: url); actions — more buttons ({ icon, label, onClick }, a
+ *     mail's Save to Files) in the window's toolbar, over the picture or
+ *     PDF (the quick look shows its own actions only on its info card).
  */
 (function () {
     const fb = window.fb;
@@ -24,7 +26,7 @@
     const isPdf = (entry) => /pdf/i.test(entry?.mime || entry?.type || "") || /\.pdf$/i.test(entry?.name || "");
     const open = new Map();   // "<workspace>|<path>" → its window
 
-    async function show({ files, path, entry, source, download }) {
+    async function show({ files, path, entry, source, download, actions = [] }) {
         if (source) {
             const key = `url|${source.url}`;
             const existing = open.get(key);
@@ -34,9 +36,11 @@
                 window.open(source.url, "_blank", "noopener");
                 return null;
             }
-            return place(key, source.name, pdf, (win) => pdf
-                ? frame(win, source.url, source.name)
-                : look(win, source, download || source.url, source.name));
+            return place(key, source.name, pdf, (win) => {
+                bar(win, actions);
+                if (pdf) frame(win, source.url, source.name);
+                else look(win, source, download || source.url, source.name);
+            });
         }
         entry = entry || await files.stat(path);
         path = entry.path || path;
@@ -65,6 +69,27 @@
         f.src = url;
         f.title = name || "";
         win.appendChild(f);
+    }
+
+    /** An action as a kit button. */
+    function button({ icon, label, onClick }) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn";
+        b.innerHTML = `<sac-icon name="${icon || "plus"}"></sac-icon> <span></span>`;
+        b.querySelector("span").textContent = label || "";
+        b.addEventListener("click", () => onClick?.());
+        return b;
+    }
+
+    /** The caller's actions: the window's toolbar slot (kit 2.27), outside the viewer. */
+    function bar(win, actions) {
+        if (!actions.length) return;
+        const row = document.createElement("div");
+        row.className = "toolbar wa-bar";
+        row.slot = "toolbar";
+        row.append(...actions.map(button));
+        win.appendChild(row);
     }
 
     /** The kit's quick look on a source in the window, with Download in its actions. */

@@ -108,6 +108,11 @@ class FbMailView extends HTMLElement {
             selection: this.writable ? this.sel : undefined,
             items: (row) => this.rowItems(row),
         });
+        // An attachment's own menu: a file chip or a picture in the open conversation.
+        this._attMenu = sac.contextMenu(this.querySelector("#mv-pane"), {
+            targets: ".mv-att, .mv-picture",
+            items: (el) => this.attachmentItems(el),
+        });
         // A tab's own menu: Inbox and Archive read whole at once, Spam lets its count go.
         this._tabMenu = sac.contextMenu(this.querySelector("#mv-tabs"), {
             targets: "sac-tab",
@@ -122,6 +127,7 @@ class FbMailView extends HTMLElement {
         if (this._onVisible) document.removeEventListener("visibilitychange", this._onVisible);
         this._rowMenu?.destroy();
         this._tabMenu?.destroy();
+        this._attMenu?.destroy();
         this.sel?.destroy();
         this._compose?.leave();
         clearTimeout(this._poll);
@@ -548,6 +554,20 @@ class FbMailView extends HTMLElement {
                     font-size: 0.8125rem;
                 }
                 fb-mail-view .mv-att:hover { background: var(--hover); }
+                /* A writer's chip: the file, then Save to Files behind a hairline. */
+                fb-mail-view .mv-att-item {
+                    display: inline-flex; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-m);
+                }
+                fb-mail-view .mv-att-item .mv-att { min-width: 0; border: 0; border-radius: var(--radius-m) 0 0 var(--radius-m); }
+                fb-mail-view .mv-att-save {
+                    flex: none; display: inline-flex; align-items: center; padding: 0 9px;
+                    border: 0; border-left: 1px solid var(--border); border-radius: 0 var(--radius-m) var(--radius-m) 0;
+                    background: none; color: var(--text-muted); cursor: pointer; --icon-size: 16px;
+                }
+                fb-mail-view .mv-att-save:hover { background: var(--hover); color: var(--text); }
+                fb-mail-view .mv-att-save:active { background: var(--hover-strong); }
+                fb-mail-view .mv-att-save:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+                @media (hover: none) { fb-mail-view .mv-att-save { padding: 0 14px; } }
                 fb-mail-view .mv-att span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                 fb-mail-view .mv-att .muted { flex: none; }
                 /* A spam message: who, when and which account under the subject. */
@@ -1821,12 +1841,16 @@ class FbMailView extends HTMLElement {
         // a save) keeps the link's own way.
         const isPdf = (a) => /^application\/pdf$/i.test(a.type || "") || /\.pdf$/i.test(a.name || "");
         const isIcs = (a) => /^(text\/calendar|application\/ics)$/i.test(a.type || "") || /\.ics$/i.test(a.name || "");
+        // A file is a chip; a writer's chip carries Save to Files at its end
+        // (the mail server's copy straight into this workspace's Files). The
+        // chip and a picture both have the attachment's menu (#mv-pane).
         const linkTo = (a) => {
             const link = document.createElement("a");
             link.className = "mv-att";
             link.href = this.api.attachmentUrl(m.id, a.index);
             link.setAttribute("download", a.name || "");
             const pdf = isPdf(a), ics = isIcs(a) && this.writable;
+            link._mail = { m, a, kind: pdf ? "pdf" : isIcs(a) ? "ics" : "file" };
             link.innerHTML = `<sac-icon name="${pdf ? "document" : ics ? "calendar" : "attachment"}"></sac-icon><span></span><span class="muted"></span>`;
             link.children[1].textContent = a.name || this.t("attachment", "Attachment");
             link.children[2].textContent = a.size ? fb.accounts?.formatBytes?.(a.size) ?? "" : "";
@@ -1839,7 +1863,18 @@ class FbMailView extends HTMLElement {
                     else this.offerCalendar(m, a);
                 });
             }
-            return link;
+            if (!this.writable) return link;
+            const chip = document.createElement("span");
+            chip.className = "mv-att-item";
+            const save = document.createElement("button");
+            save.type = "button";
+            save.className = "mv-att-save";
+            save.title = this.t("save-files", "Save to Files…");
+            save.setAttribute("aria-label", `${this.t("save-files", "Save to Files…")} ${a.name || ""}`.trim());
+            save.innerHTML = `<sac-icon name="folder"></sac-icon>`;
+            save.addEventListener("click", () => this.saveToFiles(m, a));
+            chip.append(link, save);
+            return chip;
         };
         const pictureOf = (a) => {
             const name = a.name || this.t("attachment", "Attachment");
@@ -1855,9 +1890,11 @@ class FbMailView extends HTMLElement {
             img.src = url;
             img.addEventListener("error", () => shot.replaceWith(linkTo(a)), { once: true });
             shot.appendChild(img);
+            shot._mail = { m, a, kind: "picture" };
             shot.addEventListener("click", () => fb.fileViewer.open({
                 source: { url, type: a.type, name, size: a.size },
                 download: this.api.attachmentUrl(m.id, a.index),
+                actions: this.saveActions(m, a),
             }));
             return shot;
         };
@@ -1909,7 +1946,74 @@ class FbMailView extends HTMLElement {
         fb.fileViewer.open({
             source: { url: this.api.attachmentUrl(m.id, a.index, { inline: true, name }), type: "application/pdf", name, size: a.size },
             download: this.api.attachmentUrl(m.id, a.index),
+            actions: this.saveActions(m, a),
         });
+    }
+
+    /** The viewer's Save to Files, for whoever may write here. */
+    saveActions(m, a) {
+        return this.writable
+            ? [{ icon: "folder", label: this.t("save-files", "Save to Files…"), onClick: () => this.saveToFiles(m, a) }]
+            : [];
+    }
+
+    /** An attachment's own menu (a right-click, a long press): open it, add
+     *  an invitation to the calendar, download it, save it to Files. */
+    attachmentItems(el) {
+        const { m, a, kind } = el._mail || {};
+        if (!m) return null;
+        const items = [];
+        if (kind === "picture") items.push({ id: "open", label: fb.t("fb.common.open", "Open"), icon: "image", onClick: () => el.click() });
+        if (kind === "pdf") items.push({ id: "open", label: fb.t("fb.common.open", "Open"), icon: "document", onClick: () => this.openPdf(m, a) });
+        if (kind === "ics" && this.writable) items.push({ id: "calendar", label: this.t("ics-add-title", "Add to the calendar…"), icon: "calendar", onClick: () => this.offerCalendar(m, a) });
+        items.push({ id: "download", label: this.t("download", "Download"), icon: "download", onClick: () => this._download(m, a) });
+        if (this.writable) items.push({ id: "save", label: this.t("save-files", "Save to Files…"), icon: "folder", onClick: () => this.saveToFiles(m, a) });
+        return items;
+    }
+
+    /**
+     * An attachment into this workspace's Files — from the mail server
+     * straight, never through this device. The kit's save dialog over the
+     * workspace's Files picks the folder (New folder there too) and the name
+     * (a typed "folder/name" makes the folder); the folder used last here
+     * comes first (localStorage `fb.mail.save-folder.<workspace>`). The
+     * dialog's one write of the attachment is the server's copy; whatever
+     * else it writes (a new folder) is the Files store's own.
+     */
+    async saveToFiles(m, a) {
+        const files = fb.filesStore({ workspace: this.ws });
+        const key = `fb.mail.save-folder.${this.ws}`;
+        let folder = "";
+        try { folder = localStorage.getItem(key) || ""; } catch { /* storage off: start at the top */ }
+        if (folder && (await files.api.stat(folder).catch(() => null))?.kind !== "folder") folder = "";
+        const name = (a.name || this.t("attachment", "Attachment")).replace(/[\\/]+/g, "-");
+        const payload = new Blob([], { type: a.type || "" });
+        const store = {
+            ...files,
+            write: async (path, value, opts) => {
+                if (value !== payload) return files.write(path, value, opts);
+                // The dialog asked before a file is replaced.
+                try { await this.api.saveAttachment(m.id, a.index, path, { replace: true }); }
+                catch (err) { throw new Error(fb.errors.text(err, this.t("failed", "That didn't work."))); }
+            },
+        };
+        // No "to this device" in it: Download is that.
+        const picked = await sac.files.virtual({ store, label: fb.t("fb.apps.picker-label", "Files"), device: false })
+            .save(payload, { name: folder ? `${folder}/${name}` : name, title: this.t("save-files-title", "Save to Files") });
+        const path = picked?.handle?.path;
+        if (!path) return;
+        const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+        try { localStorage.setItem(key, parent); } catch { /* remembered next time, or not */ }
+        sac.toast?.(this.t("saved-to-files", "Saved to Files: {path}", { path }), {
+            action: { label: "Show", labelKey: "fb.mail.saved-show", onClick: () => this.showInFiles(parent) },
+        });
+    }
+
+    /** The Files app at `folder` of this workspace. */
+    showInFiles(folder) {
+        const encoded = (folder || "").split("/").filter(Boolean).map(encodeURIComponent).join("/");
+        const tail = encoded ? `/files/${encoded}` : "/files";
+        sac.router.navigate(this.ws === "personal" ? `#${tail}` : `#/space/${this.ws.slice(6)}${tail}`);
     }
 
     /** Saves an attachment as the link would. */

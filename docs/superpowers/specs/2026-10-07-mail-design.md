@@ -293,7 +293,8 @@ User/space schema **v22**:
    - The palette source, embeddings (built 2026-10-11).
 4. **Space apps and the rest.**
    - `context.space.mail`.
-   - Save an attachment to Files.
+   - Save an attachment to Files (built 2026-11-17: straight from the mail
+     server, the kit's save dialog picks folder and name).
    - Google OAuth for Workspace accounts.
    - IDLE push (built 2026-10-10: `MailPushService`).
 

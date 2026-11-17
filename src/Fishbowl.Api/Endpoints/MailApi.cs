@@ -41,6 +41,8 @@ namespace Fishbowl.Api.Endpoints;
 //   POST   …/drafts/{id}/files?name=       the body is the file; …/files/from-files { path }; DELETE …/files/{index}
 //   POST   …/drafts/{id}/send              { timeZone?, language? } — a key needs send:mail
 //   GET    …/messages/{id}/attachments/{index}   fetched from the server on demand
+//   POST   …/messages/{id}/attachments/{index}/save   { path, replace? } — from the mail server straight into
+//                                          the workspace's Files (folders made as needed); read:mail + write:files
 //   POST   …/threads/delete                { threadIds, mode } — several conversations, one trip to each server
 //   GET    …/tags                          the tags mail carries, each account's source tag (system-given) first
 //   GET    …/unread-count
@@ -140,6 +142,7 @@ public static partial class MailApi
     public sealed record ArchiveRequest(bool Archived);
     public sealed record DraftRequest(string? Kind, string? MessageId, string? AccountId);
     public sealed record DraftFromFilesRequest(string? Path);
+    public sealed record SaveAttachmentRequest(string? Path, bool? Replace);
     public sealed record SendDraftRequest(string? TimeZone, string? Language);
     public sealed record NotSpamRequest(uint UidValidity);
     public sealed record DeleteThreadsRequest(List<string>? ThreadIds, string? Mode);
@@ -178,7 +181,8 @@ public static partial class MailApi
     // Manage (the accounts and their passwords) is a person's only; Rules is
     // Manage's role (a space's Admins) open to a key with write:mail — the
     // agent can do what a person can (decision 18).
-    private enum Need { Read, Write, Send, Manage, Rules }
+    // Files: reads mail and writes the workspace's Files (an attachment saved there).
+    private enum Need { Read, Write, Send, Manage, Rules, Files }
 
     public static IEndpointRouteBuilder MapMailApi(this IEndpointRouteBuilder routes)
     {
@@ -187,7 +191,9 @@ public static partial class MailApi
         return routes;
     }
 
-    private sealed record Target(ContextRef Ctx, string UserId);
+    // CanDesign: may write a space's app code (.apps) — Designer+, a key with
+    // design:apps; FilesApi's rule.
+    private sealed record Target(ContextRef Ctx, string UserId, bool CanDesign = false);
 
     /// <summary>Everywhere: to the server's Trash first — a refusal there
     /// deletes nothing —, then here; otherwise only here, marked so the sync
@@ -207,6 +213,34 @@ public static partial class MailApi
         return Results.Ok(new { deleted, mode = everywhere ? "everywhere" : "fishbowl" });
     }
 
+    /// <summary>An attachment's bytes, fetched whole from the mail server
+    /// first: a server failure is an answer, not half a file.</summary>
+    private static async Task<(MailAttachment? File, MemoryStream? Bytes, IResult? Error)> FetchAttachmentAsync(
+        Target t, string id, int index, IMailRepository repo, MailServer server, CancellationToken ct)
+    {
+        var message = await repo.GetMessageAsync(t.Ctx, id, ct);
+        var attachment = message?.Attachments.FirstOrDefault(a => a.Index == index);
+        if (message is null || attachment is null) return (null, null, Results.NotFound());
+        var place = (await repo.LocationsAsync(t.Ctx, id, ct)).FirstOrDefault();
+        var folder = place is null ? null : await server.FolderAsync(t.Ctx, place.AccountId, place.Role, ct);
+        if (place is null || folder is null)
+            return (null, null, ApiErrors.Json(StatusCodes.Status410Gone, "attachment_gone", "The message is no longer on the mail server."));
+        await using var box = await server.OpenAsync(t.Ctx, place.AccountId, ct);
+        if (box is null) return (null, null, ApiErrors.Json(StatusCodes.Status410Gone, "attachment_gone", "The mail account is gone."));
+
+        var buffer = new MemoryStream();
+        try { await box.AttachmentAsync(folder, place.Uid, attachment.Part, buffer, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            await buffer.DisposeAsync();
+            var (code, why) = ServerError(ex);
+            return (null, null, ApiErrors.Json(StatusCodes.Status502BadGateway, code, why));
+        }
+        buffer.Position = 0;
+        return (attachment, buffer, null);
+    }
+
     private static async Task<(Target? T, IResult? Error)> ResolveAsync(HttpContext http, bool space, Need need, CancellationToken ct)
     {
         var user = http.User;
@@ -219,7 +253,8 @@ public static partial class MailApi
                 Need.Write or Need.Rules => ScopeCatalog.WriteMail,
                 Need.Send => ScopeCatalog.SendMail,
                 _ => ScopeCatalog.ReadMail,
-            })))
+            })
+            || need == Need.Files && !user.HasClaim(McpContextClaims.Scope, ScopeCatalog.WriteFiles)))
             return (null, Results.Forbid());
         if (!space)
         {
@@ -230,9 +265,10 @@ public static partial class MailApi
         var resolved = await SpacesApi.ResolveSpaceAsync((string)http.Request.RouteValues["slug"]!, user, spaces, ct);
         if (resolved.Error is not null) return (null, resolved.Error);
         var role = resolved.Role!.Value;
-        if (need is Need.Write or Need.Send && !role.CanWrite()) return (null, Results.Forbid());
+        if (need is Need.Write or Need.Send or Need.Files && !role.CanWrite()) return (null, Results.Forbid());
         if (need is Need.Manage or Need.Rules && !role.CanInvite()) return (null, Results.Forbid());
-        return (new Target(ContextRef.Space(resolved.Space!.Id), userId), null);
+        var canDesign = role.CanDesign() && (!bearer || user.HasClaim(McpContextClaims.Scope, ScopeCatalog.DesignApps));
+        return (new Target(ContextRef.Space(resolved.Space!.Id), userId, canDesign), null);
     }
 
     private static object View(MailAccount a, int count) => new
@@ -679,26 +715,10 @@ public static partial class MailApi
         {
             var (t, err) = await ResolveAsync(http, space, Need.Read, ct);
             if (err is not null) return err;
-            var message = await repo.GetMessageAsync(t!.Ctx, id, ct);
-            var attachment = message?.Attachments.FirstOrDefault(a => a.Index == index);
-            if (message is null || attachment is null) return Results.NotFound();
-            var place = (await repo.LocationsAsync(t.Ctx, id, ct)).FirstOrDefault();
-            var folder = place is null ? null : await server.FolderAsync(t.Ctx, place.AccountId, place.Role, ct);
-            if (place is null || folder is null)
-                return ApiErrors.Json(StatusCodes.Status410Gone, "attachment_gone", "The message is no longer on the mail server.");
-            await using var box = await server.OpenAsync(t.Ctx, place.AccountId, ct);
-            if (box is null) return ApiErrors.Json(StatusCodes.Status410Gone, "attachment_gone", "The mail account is gone.");
-
-            // Fetched whole first: a server failure is an answer, not half a file.
-            var buffer = new MemoryStream();
-            try { await box.AttachmentAsync(folder, place.Uid, attachment.Part, buffer, ct); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex)
-            {
-                var (code, why) = ServerError(ex);
-                return ApiErrors.Json(StatusCodes.Status502BadGateway, code, why);
-            }
-            buffer.Position = 0;
+            var (file, bytes, failed) = await FetchAttachmentAsync(t!, id, index, repo, server, ct);
+            if (failed is not null) return failed;
+            var attachment = file!;
+            var buffer = bytes!;
             var sniffed = inline == true
                 ? Fishbowl.Data.Files.FileSniffer.Sniff(buffer.GetBuffer().AsSpan(0, (int)Math.Min(buffer.Length, 4096)), attachment.Name ?? "")
                 : null;
@@ -718,6 +738,41 @@ public static partial class MailApi
             .WithName($"Get{tag}MailAttachment").WithSummary("One attachment, fetched from the mail server; inline=true shows a raster image as one, and a PDF in the browser's viewer.");
         g.MapGet("/messages/{id}/attachments/{index:int}/{name}", attachment)
             .WithName($"Get{tag}MailAttachmentNamed").WithSummary("The same, with the file's name as the URL's last segment (a PDF viewer's title).");
+
+        // Save to Files (spec decision 7): the attachment from the mail server
+        // straight into the workspace's Files — never through the browser.
+        // `path` is where it goes, its name included (missing folders are
+        // made); a file already there is replaced only with `replace`, and a
+        // folder never. Files' own rules hold: names, quotas, app code (.apps
+        // only for a Designer). A key needs read:mail and write:files.
+        g.MapPost("/messages/{id}/attachments/{index:int}/save", async (string id, int index, SaveAttachmentRequest body,
+            HttpContext http, IMailRepository repo, MailServer server, IFileService files, CancellationToken ct) =>
+        {
+            var (t, err) = await ResolveAsync(http, space, Need.Files, ct);
+            if (err is not null) return err;
+            if (string.IsNullOrWhiteSpace(body.Path)) return ApiErrors.Json(StatusCodes.Status400BadRequest, "path_required", "Name where the file goes.");
+            try
+            {
+                AppsFolder.Guard(!space, t!.CanDesign, body.Path);
+                // Before the mail server is asked: a name that can't be one
+                // refuses here, and so does a file in the way.
+                FileEntry? existing = null;
+                try { existing = await files.StatAsync(t.Ctx, body.Path, ct); }
+                catch (FileStoreException e) when (e.Status == StatusCodes.Status404NotFound) { }
+                if (existing is not null && (existing.Kind == FileKinds.Folder || body.Replace != true))
+                    return ApiErrors.Json(StatusCodes.Status409Conflict, "name_exists", "Something with that name is already there.");
+
+                var (_, bytes, failed) = await FetchAttachmentAsync(t, id, index, repo, server, ct);
+                if (failed is not null) return failed;
+                await using (bytes)
+                {
+                    var result = await files.UploadAsync(t.Ctx, body.Path, bytes!, bytes!.Length,
+                        existing is null ? null : "*", existing is null, parents: true, t.UserId, ct);
+                    return result.Created ? Results.Created((string?)null, result.Entry) : Results.Ok(result.Entry);
+                }
+            }
+            catch (FileStoreException e) { return FilesApi.Fail(e); }
+        }).WithName($"Save{tag}MailAttachment").WithSummary("One attachment, from the mail server into the workspace's Files.");
 
         // ---- spam: read live from the server, never stored; a person's only ----
         // (an agent never reads spam — it's where crafted mail lands).

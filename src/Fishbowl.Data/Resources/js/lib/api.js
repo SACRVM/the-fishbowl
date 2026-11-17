@@ -426,6 +426,12 @@
                 `${base}${p(`/mail/messages/${id(mid)}/attachments/${index}${name ? `/${encodeURIComponent(name)}` : ""}`)}${inline ? "?inline=true" : ""}`,
             // An attachment's bytes as text (an .ics to look into).
             attachmentText: (mid, index) => request(p(`/mail/messages/${id(mid)}/attachments/${index}`)),
+            // An attachment from the mail server straight into this
+            // workspace's Files at `path` (missing folders made) → its
+            // FileEntry; a file already there only with `replace`.
+            saveAttachment: (mid, index, path, { replace } = {}) =>
+                request(p(`/mail/messages/${id(mid)}/attachments/${index}/save`),
+                    { method: "POST", body: JSON.stringify({ path, replace: !!replace }) }),
             // The HTML body as a sandboxed page of its own (MailApi): no script,
             // nothing remote unless `images`; a plain mail in the app's
             // `theme` ("dark" | "light").
