@@ -160,7 +160,37 @@
                     fb-photos-view .pv-marked-count { font-weight: 600; margin-right: 6px; white-space: nowrap; }
                     fb-photos-view sac-progress { margin: 0 24px 6px; }
 
+                    fb-photos-view .pv-scrollwrap { position: relative; flex: 1; min-height: 0; display: flex; }
                     fb-photos-view .pv-scroller { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
+                    /* The years rail stands in for the scrollbar. */
+                    fb-photos-view .pv-scroller.railed { scrollbar-width: none; }
+                    fb-photos-view .pv-scroller.railed::-webkit-scrollbar { display: none; }
+                    fb-photos-view .pv-rail {
+                        position: absolute; top: 0; right: 0; bottom: 0; width: 52px; z-index: 2;
+                        touch-action: none; user-select: none; cursor: ns-resize;
+                    }
+                    fb-photos-view .pv-rail-year {
+                        position: absolute; right: 12px; transform: translateY(-50%);
+                        font-size: 11px; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums;
+                        pointer-events: none; transition: color 120ms;
+                    }
+                    fb-photos-view .pv-rail:hover .pv-rail-year, fb-photos-view .pv-rail.dragging .pv-rail-year { color: var(--text); }
+                    fb-photos-view .pv-rail-thumb {
+                        position: absolute; right: 3px; width: 4px; height: 24px; margin-top: -12px;
+                        border-radius: var(--radius-s); background: var(--text-muted); opacity: 0.55; pointer-events: none;
+                    }
+                    fb-photos-view .pv-rail.dragging .pv-rail-thumb { background: var(--accent); opacity: 1; }
+                    fb-photos-view .pv-rail-line {
+                        position: absolute; left: 0; right: 0; height: 1px; background: var(--accent); opacity: 0; pointer-events: none;
+                    }
+                    fb-photos-view .pv-rail-bubble {
+                        position: absolute; right: 58px; transform: translateY(-50%);
+                        padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-m);
+                        background: var(--panel); color: var(--text); font-size: 0.8125rem; font-weight: 600; white-space: nowrap;
+                        box-shadow: 0 4px 14px rgba(0,0,0,.25); pointer-events: none; opacity: 0; transition: opacity 120ms;
+                    }
+                    fb-photos-view .pv-rail.show .pv-rail-bubble, fb-photos-view .pv-rail.show .pv-rail-line { opacity: 1; }
+                    @media (hover: none) { fb-photos-view .pv-rail-year { display: none; } fb-photos-view .pv-rail { width: 36px; } }
                     fb-photos-view .pv-scroller:focus { outline: none; }
                     fb-photos-view .pv-scroller:focus-visible .pv-cell.cursor { outline: 2px solid var(--accent); outline-offset: -2px; }
                     fb-photos-view .pv-canvas { position: relative; width: 100%; }
@@ -240,8 +270,16 @@
                             </div>
                         </div>
                         <sac-progress id="pv-progress" hidden></sac-progress>
-                        <div class="pv-scroller fb-scroll-fade" id="pv-scroller" tabindex="0" role="grid" aria-label="${t("grid", "Photos")}">
-                            <div class="pv-canvas" id="pv-canvas"></div>
+                        <div class="pv-scrollwrap">
+                            <div class="pv-scroller fb-scroll-fade" id="pv-scroller" tabindex="0" role="grid" aria-label="${t("grid", "Photos")}">
+                                <div class="pv-canvas" id="pv-canvas"></div>
+                            </div>
+                            <div class="pv-rail" id="pv-rail" hidden aria-hidden="true">
+                                <div class="pv-rail-marks"></div>
+                                <div class="pv-rail-thumb"></div>
+                                <div class="pv-rail-line"></div>
+                                <div class="pv-rail-bubble"></div>
+                            </div>
                         </div>
                         <div class="empty-state pv-empty" id="pv-empty" hidden></div>
                         <input type="file" id="pv-file" multiple accept="${ACCEPT}" hidden>
@@ -265,7 +303,9 @@
                 try { localStorage.setItem("fb.photos.split", e.detail.position); } catch { /* storage off */ }
             });
 
-            this.scroller.addEventListener("scroll", () => this.schedule(), { passive: true });
+            this.scroller.addEventListener("scroll", () => { this.schedule(); this.paintRailThumb(); }, { passive: true });
+            this.rail = this.querySelector("#pv-rail");
+            this.wireRail();
             this.scroller.addEventListener("keydown", (e) => this.onKey(e));
             this.canvas.addEventListener("click", (e) => this.onCellClick(e));
 
@@ -437,7 +477,11 @@
             if (!this.scroller) return;
             const phone = window.matchMedia("(max-width: 768px)").matches;
             this.pad = phone ? 2 : 24;
-            const width = Math.max(0, this.scroller.clientWidth - 2 * this.pad);
+            // Room on the right for the years rail once there is one (decided
+            // by the height, so laid out twice at most).
+            const railed = this.total > 0 && this._railed;
+            this.padR = phone ? 2 : railed ? 56 : 24;
+            const width = Math.max(0, this.scroller.clientWidth - this.pad - this.padR);
             const target = phone ? ZOOM[this.zoom] * 0.85 : ZOOM[this.zoom];
             this.cols = Math.max(1, Math.floor((width + GAP) / (target + GAP)));
             this.cell = this.cols > 0 ? (width - (this.cols - 1) * GAP) / this.cols : target;
@@ -450,7 +494,11 @@
                 return b;
             });
             this.total = start;
-            this.canvas.style.height = `${Math.ceil(y + 24)}px`;
+            this.canvasHeight = Math.ceil(y + 24);
+            this.canvas.style.height = `${this.canvasHeight}px`;
+            const wantRail = this.total > 0 && this.canvasHeight > (this.scroller.clientHeight || 600) * 2.5;
+            if (wantRail !== !!this._railed && !phone) { this._railed = wantRail; return this.relayout(); }
+            this._railed = wantRail;
             for (const node of this.nodes.values()) node.remove();
             this.nodes.clear();
             const empty = this.querySelector("#pv-empty");
@@ -459,6 +507,113 @@
             this.scroller.hidden = none;
             if (none) this.paintEmpty(empty);
             this.paint();
+            this.paintRail();
+        }
+
+        // ───────────────────────────── the years rail ─────────────────────────────
+        // Beside the grid, in place of the scrollbar: the years where they
+        // start, a thumb where the view is; a click or a drag goes there, and
+        // a bubble says which month that is. A mouse's wheel and the keys
+        // scroll the grid as before.
+
+        railGeometry() {
+            const h = this.rail.clientHeight || this.scroller.clientHeight || 1;
+            const max = Math.max(1, (this.canvasHeight || 0) - this.scroller.clientHeight);
+            return { h, max, inset: 10 };
+        }
+
+        railY(top) {
+            const { h, max, inset } = this.railGeometry();
+            return inset + clamp(top / max, 0, 1) * (h - 2 * inset);
+        }
+
+        railTop(y) {
+            const { h, max, inset } = this.railGeometry();
+            return clamp((y - inset) / Math.max(1, h - 2 * inset), 0, 1) * max;
+        }
+
+        monthAt(top) {
+            let found = this.blocks[0];
+            for (const b of this.blocks) { if (b.top <= top + HEAD) found = b; else break; }
+            return found?.month;
+        }
+
+        monthLabel(month) {
+            if (!month) return "";
+            const [y, m] = month.split("-").map(Number);
+            return fb.format.monthYear(new Date(y, m - 1, 1));
+        }
+
+        paintRail() {
+            if (!this.rail) return;
+            this.rail.hidden = !this._railed;
+            this.scroller.classList.toggle("railed", !!this._railed);
+            if (!this._railed) return;
+            const years = new Set(this.blocks.map((b) => b.month.slice(0, 4)));
+            const byMonth = years.size < 2;
+            let prevKey = null, lastY = -Infinity;
+            const marks = [];
+            for (const b of this.blocks) {
+                const key = byMonth ? b.month : b.month.slice(0, 4);
+                if (key === prevKey) continue;
+                prevKey = key;
+                const y = this.railY(b.top);
+                if (y - lastY < 18) continue;
+                lastY = y;
+                const text = byMonth ? fb.format.monthShort(new Date(Number(key.slice(0, 4)), Number(key.slice(5)) - 1, 1)) : key;
+                marks.push(`<span class="pv-rail-year" style="top:${y}px">${esc(text)}</span>`);
+            }
+            this.rail.querySelector(".pv-rail-marks").innerHTML = marks.join("");
+            this.paintRailThumb();
+        }
+
+        paintRailThumb() {
+            if (!this._railed || !this.rail) return;
+            this.rail.querySelector(".pv-rail-thumb").style.top = `${this.railY(this.scroller.scrollTop)}px`;
+            if (this._railDrag) this.showRailBubble(this.railY(this.scroller.scrollTop));
+        }
+
+        showRailBubble(y) {
+            const bubble = this.rail.querySelector(".pv-rail-bubble");
+            bubble.textContent = this.monthLabel(this.monthAt(this.railTop(y)));
+            const h = this.rail.clientHeight;
+            bubble.style.top = `${clamp(y, 16, h - 16)}px`;
+            this.rail.querySelector(".pv-rail-line").style.top = `${y}px`;
+            this.rail.classList.add("show");
+        }
+
+        wireRail() {
+            const rail = this.rail;
+            const yOf = (e) => e.clientY - rail.getBoundingClientRect().top;
+            const go = (e) => {
+                this.scroller.scrollTop = this.railTop(yOf(e));
+                this.schedule();
+            };
+            rail.addEventListener("pointerdown", (e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                rail.setPointerCapture(e.pointerId);
+                this._railDrag = true;
+                rail.classList.add("dragging");
+                go(e);
+                this.showRailBubble(yOf(e));
+            });
+            rail.addEventListener("pointermove", (e) => {
+                if (this._railDrag) { go(e); this.showRailBubble(clamp(yOf(e), 0, rail.clientHeight)); }
+                else if (e.pointerType === "mouse") this.showRailBubble(yOf(e));
+            });
+            const end = (e) => {
+                if (!this._railDrag) return;
+                this._railDrag = false;
+                rail.classList.remove("dragging");
+                if (e.pointerType !== "mouse") rail.classList.remove("show");
+                this.scroller.focus({ preventScroll: true });
+            };
+            rail.addEventListener("pointerup", end);
+            rail.addEventListener("pointercancel", end);
+            rail.addEventListener("pointerleave", () => { if (!this._railDrag) rail.classList.remove("show"); });
+            // The wheel over the rail scrolls the grid, as over the grid itself.
+            rail.addEventListener("wheel", (e) => { this.scroller.scrollTop += e.deltaY; }, { passive: true });
         }
 
         paintEmpty(el) {
