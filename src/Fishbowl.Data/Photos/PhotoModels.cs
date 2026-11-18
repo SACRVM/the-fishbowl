@@ -74,7 +74,9 @@ public sealed record Photo(
     bool Thumb,
     string? CreatedBy,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string? Place = null,
+    string? Country = null);
 
 public sealed record PhotoPart(string Role, string Path, long? Size, string? Sha256);
 
@@ -95,8 +97,11 @@ public sealed record PhotoAlbum(
     string? CoverVersion = null,
     bool CoverChosen = false);
 
-/// <summary>Which photos a list shows: the library, the favourites, or one album.</summary>
-public sealed record PhotoFilter(bool Favorites = false, string? AlbumId = null)
+/// <summary>A place photos were taken in, with how many and the newest as its cover.</summary>
+public sealed record PhotoPlace(string Id, string Name, string? NameDe, string Country, int Count, string? CoverId, string? CoverVersion);
+
+/// <summary>Which photos a list shows: the library, the favourites, one album or one place.</summary>
+public sealed record PhotoFilter(bool Favorites = false, string? AlbumId = null, string? Place = null)
 {
     public static readonly PhotoFilter All = new();
 }

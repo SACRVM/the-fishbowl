@@ -134,6 +134,32 @@ public sealed class MediaTests : IDisposable
         Assert.Equal(new DateTime(2021, 8, 5, 13, 7, 35), info.TakenAt!.Value.DateTime);
     }
 
+    // A photo's place by name from the shipped GeoNames table: the nearest
+    // town within 30 km, its German name where it differs; nothing at sea.
+    [Fact]
+    public void Places_NameTheNearestTown_AndFindThemByName()
+    {
+        var places = PlaceFinder.Shared;
+        Assert.True(places.Available);
+        var lisbon = places.Nearest(38.7223, -9.1393);
+        Assert.NotNull(lisbon);
+        Assert.Equal("Lisbon", lisbon!.Name);
+        Assert.Equal("Lissabon", lisbon.NameDe);
+        Assert.Equal("PT", lisbon.Country);
+        Assert.Equal("Garmisch-Partenkirchen", places.Nearest(47.4917, 11.0955)?.Name);
+        // In a city's old town the city, not its parish or a suburb.
+        Assert.Equal("Lisbon", places.Nearest(38.7139, -9.1334)?.Name);
+        Assert.Equal("Paris", places.Nearest(48.8530, 2.3499)?.Name);
+        Assert.Null(places.Nearest(40.0, -40.0));        // the middle of the Atlantic
+        Assert.Null(places.Nearest(double.NaN, 3));
+        Assert.Equal(lisbon, places.Get(lisbon.Id));
+        Assert.Contains(places.Named("lissab"), p => p.Id == lisbon.Id);
+        Assert.Contains(places.Named("MÜNCHEN"), p => p.Country == "DE" && p.Name == "Munich");
+        Assert.Empty(places.Named("x"));
+        Assert.Equal("zurich", PlaceFinder.Fold(" Zürich "));
+        Assert.Equal("strasse", PlaceFinder.Fold("Straße"));
+    }
+
     [Theory]
     [InlineData("+52.5163+013.3777+034.000/", 52.5163, 13.3777)]
     [InlineData("-33.8688+151.2093/", -33.8688, 151.2093)]

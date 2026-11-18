@@ -17,4 +17,9 @@
     <InternalsVisibleTo Include="Fishbowl.Media.Tests" />
   </ItemGroup>
 
+  <!-- Towns for a photo's place: GeoNames (CC BY 4.0), built by tools/places-data. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Places/places.tsv.gz" LogicalName="Fishbowl.Media.places.tsv.gz" />
+  </ItemGroup>
+
 </Project>

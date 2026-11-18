@@ -19,8 +19,9 @@ namespace Fishbowl.Api.Endpoints;
 // The Photos app (spec 2026-10-30-photos-design), both workspaces
 // (/api/v1/photos/… and /api/v1/spaces/<slug>/photos/…). Cookie only for
 // now: what an agent may do with a family's photos is a later decision.
-//   GET    …/months?favorites=&album=        the timeline's sections, newest first
-//   GET    …?month=YYYY-MM&favorites=&album= one month's photos, newest first
+//   GET    …/months?favorites=&album=&place= the timeline's sections, newest first
+//   GET    …?month=YYYY-MM&favorites=&album=&place= one month's photos, newest first
+//   GET    …/places                          the towns there are photos of (GeoNames, shipped), with counts and covers
 //   GET    …/{id}                            a photo with its parts and albums
 //   GET    …/{id}/preview/{s|l}?v=           its preview (WebP); 404 preview_not_ready
 //   PUT    …/favorite   { ids, favorite }    writers
@@ -83,8 +84,13 @@ public static class PhotosApi
         version = p.UpdatedAt.Ticks.ToString(CultureInfo.InvariantCulture),
     };
 
-    private static PhotoFilter FilterOf(bool? favorites, string? album) =>
-        new(Favorites: favorites == true, AlbumId: string.IsNullOrWhiteSpace(album) ? null : album);
+    private static PhotoFilter FilterOf(bool? favorites, string? album, string? place = null) =>
+        new(Favorites: favorites == true, AlbumId: string.IsNullOrWhiteSpace(album) ? null : album,
+            Place: string.IsNullOrWhiteSpace(place) ? null : place);
+
+    // A town as the client shows it: its name in the UI's language (German
+    // where it differs) and the country's ISO code, which the browser names.
+    private static object? PlaceJson(Place? p) => p is null ? null : new { p.Id, p.Name, nameDe = p.NameDe, p.Country };
 
     public sealed record IdsBody(string[]? Ids);
     public sealed record FavoriteBody(string[]? Ids, bool Favorite);
@@ -97,15 +103,15 @@ public static class PhotosApi
     {
         var tag = space ? "Space" : "";
 
-        g.MapGet("/months", (bool? favorites, string? album, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
-            Results.Ok(new { months = await photos.MonthsAsync(t.Ctx, FilterOf(favorites, album), ct) })))
+        g.MapGet("/months", (bool? favorites, string? album, string? place, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
+            Results.Ok(new { months = await photos.MonthsAsync(t.Ctx, FilterOf(favorites, album, place), ct) })))
             .WithName($"List{tag}PhotoMonths").WithSummary("The timeline's months with how many photos each, newest first.");
 
-        g.MapGet("", (string? month, bool? favorites, string? album, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
+        g.MapGet("", (string? month, bool? favorites, string? album, string? place, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
         {
             if (month is null || !MonthPattern.IsMatch(month))
                 return ApiErrors.BadRequest("month_invalid", "month is YYYY-MM.");
-            var list = await photos.MonthAsync(t.Ctx, FilterOf(favorites, album), month, ct);
+            var list = await photos.MonthAsync(t.Ctx, FilterOf(favorites, album, place), month, ct);
             return Results.Ok(new { month, photos = list.Select(Item) });
         })).WithName($"List{tag}Photos").WithSummary("One month's photos, newest first.");
 
@@ -126,6 +132,7 @@ public static class PhotosApi
                 p.Duration,
                 p.Latitude,
                 p.Longitude,
+                place = PlaceJson(photos.PlaceOf(p.Place)),
                 p.Camera,
                 p.Favorite,
                 p.Title,
@@ -205,6 +212,10 @@ public static class PhotosApi
         g.MapPost("/albums/{id}/items/remove", (string id, IdsBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
             Results.Ok(new { removed = await photos.RemoveFromAlbumAsync(t.Ctx, id, Ids(body.Ids), ct) })))
             .WithName($"Remove{tag}PhotosFromAlbum").WithSummary("Takes photos out of an album (they stay in the library).");
+
+        g.MapGet("/places", (HttpContext http, CancellationToken _) => Run(http, space, write: false, async (t, photos, ct) =>
+            Results.Ok(new { places = await photos.PlacesAsync(t.Ctx, ct) })))
+            .WithName($"List{tag}PhotoPlaces").WithSummary("The places there are photos of, by name, the most first, each with a cover.");
 
         g.MapGet("/status", (HttpContext http, CancellationToken _) => Run(http, space, write: false, (t, photos, ct) =>
         {

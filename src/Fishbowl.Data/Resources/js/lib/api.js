@@ -610,6 +610,7 @@
             const qs = new URLSearchParams();
             if (f.favorites) qs.set("favorites", "true");
             if (f.album) qs.set("album", f.album);
+            if (f.place) qs.set("place", f.place);
             return qs;
         };
         const json = (method, body) => ({ method, body: JSON.stringify(body) });
@@ -625,6 +626,8 @@
             // One file as the body (XHR, for progress) → the photo as listed.
             upload: (file, opts = {}) => upload(`${b()}/upload?name=${encodeURIComponent(file.name)}`, file, { ...opts, method: "POST" }),
             status: () => request(`${b()}/status`),
+            // The towns there are photos of: [{ id, name, nameDe, country, count, coverId, coverVersion }].
+            places: () => request(`${b()}/places`),
             albums: {
                 list:   () => request(`${b()}/albums`),
                 create: (name) => request(`${b()}/albums`, json("POST", { name })),

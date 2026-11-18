@@ -21,12 +21,14 @@ public sealed class PhotoRepository
     private readonly DatabaseFactory _db;
     private readonly IFileService _files;
     private readonly PhotoIndexer _indexer;
+    private readonly PlaceFinder _places;
 
-    public PhotoRepository(DatabaseFactory db, IFileService files, PhotoIndexer indexer)
+    public PhotoRepository(DatabaseFactory db, IFileService files, PhotoIndexer indexer, PlaceFinder? places = null)
     {
         _db = db;
         _files = files;
         _indexer = indexer;
+        _places = places ?? PlaceFinder.Shared;
     }
 
     private sealed class PhotoRow
@@ -51,6 +53,8 @@ public sealed class PhotoRepository
         public string? CreatedBy { get; set; }
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
+        public string? Place { get; set; }
+        public string? Country { get; set; }
     }
 
     private static DateTime Parse(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
@@ -59,14 +63,24 @@ public sealed class PhotoRepository
         r.Id, r.Kind, r.Path, Parse(r.TakenAt), (int?)r.TakenOffset, r.Month, (int?)r.Width, (int?)r.Height, r.Duration,
         r.Latitude, r.Longitude, r.Camera, r.Favorite != 0, r.Title, r.Description,
         JsonSerializer.Deserialize<string[]>(r.Keywords) ?? [], r.Thumb == PhotoThumbStates.Made, r.CreatedBy,
-        Parse(r.CreatedAt), Parse(r.UpdatedAt));
+        Parse(r.CreatedAt), Parse(r.UpdatedAt), string.IsNullOrEmpty(r.Place) ? null : r.Place, r.Country);
 
-    private static (string Where, object Args) Filter(PhotoFilter f)
+    private static (string Where, DynamicParameters Args) Filter(PhotoFilter f)
     {
         var where = "p.gone_at IS NULL";
+        var args = new DynamicParameters();
         if (f.Favorites) where += " AND p.favorite = 1";
-        if (f.AlbumId is not null) where += " AND p.id IN (SELECT photo_id FROM photo_album_items WHERE album_id = @album)";
-        return (where, new { album = f.AlbumId });
+        if (f.AlbumId is not null)
+        {
+            where += " AND p.id IN (SELECT photo_id FROM photo_album_items WHERE album_id = @album)";
+            args.Add("album", f.AlbumId);
+        }
+        if (f.Place is not null)
+        {
+            where += " AND p.place = @place";
+            args.Add("place", f.Place);
+        }
+        return (where, args);
     }
 
     // ───────────────────────────── reading ─────────────────────────────
@@ -84,11 +98,12 @@ public sealed class PhotoRepository
     /// <summary>One month's photos, newest first.</summary>
     public async Task<IReadOnlyList<Photo>> MonthAsync(ContextRef ctx, PhotoFilter filter, string month, CancellationToken ct = default)
     {
-        var (where, _) = Filter(filter);
+        var (where, args) = Filter(filter);
+        args.Add("month", month);
         using var db = _db.CreateContextConnection(ctx);
         var rows = await db.QueryAsync<PhotoRow>(new CommandDefinition(
             $"SELECT p.* FROM photos p WHERE {where} AND p.month = @month ORDER BY p.taken_at DESC, p.id DESC",
-            new { album = filter.AlbumId, month }, cancellationToken: ct));
+            args, cancellationToken: ct));
         return rows.Select(ToPhoto).ToList();
     }
 
@@ -103,6 +118,59 @@ public sealed class PhotoRepository
         var albums = (await db.QueryAsync<string>(new CommandDefinition(
             "SELECT album_id FROM photo_album_items WHERE photo_id = @id", new { id }, cancellationToken: ct))).ToList();
         return new PhotoDetail(ToPhoto(row), parts, albums);
+    }
+
+    // ───────────────────────────── places ─────────────────────────────
+
+    /// <summary>A town by its id, from the shipped table.</summary>
+    public Place? PlaceOf(string? id) => _places.Get(id);
+
+    /// <summary>
+    /// Names the places of photos that have GPS and no place yet: the
+    /// nearest town within <see cref="PlaceFinder.MaxKm"/>, else '' (looked
+    /// at, none near). Returns how many it named.
+    /// </summary>
+    public async Task<int> FillPlacesAsync(ContextRef ctx, int max, CancellationToken ct = default)
+    {
+        if (!_places.Available) return 0;
+        using var db = _db.CreateContextConnection(ctx);
+        var todo = (await db.QueryAsync<(string Id, double Lat, double Lon)>(new CommandDefinition(@"
+            SELECT id, latitude, longitude FROM photos
+            WHERE place IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL AND gone_at IS NULL
+            ORDER BY taken_at DESC LIMIT @max", new { max }, cancellationToken: ct))).ToList();
+        if (todo.Count == 0) return 0;
+        using var tx = db.BeginTransaction();
+        foreach (var (id, lat, lon) in todo)
+        {
+            var place = _places.Nearest(lat, lon);
+            db.Execute("UPDATE photos SET place = @place, country = @country WHERE id = @id",
+                new { id, place = place?.Id ?? "", country = place?.Country }, tx);
+        }
+        tx.Commit();
+        return todo.Count;
+    }
+
+    /// <summary>Every place there are photos of, the most first, each with its newest as the cover.</summary>
+    public async Task<IReadOnlyList<PhotoPlace>> PlacesAsync(ContextRef ctx, CancellationToken ct = default)
+    {
+        using var db = _db.CreateContextConnection(ctx);
+        var rows = await db.QueryAsync<(string Place, string? Country, long Count, string? CoverId, string? CoverUpdatedAt)>(new CommandDefinition(@"
+            WITH counted AS (
+                SELECT place, max(country) AS country, COUNT(*) AS n FROM photos
+                WHERE gone_at IS NULL AND place IS NOT NULL AND place <> '' GROUP BY place)
+            SELECT c.place, c.country, c.n,
+                   (SELECT id FROM photos p WHERE p.place = c.place AND p.gone_at IS NULL ORDER BY p.taken_at DESC LIMIT 1),
+                   (SELECT updated_at FROM photos p WHERE p.place = c.place AND p.gone_at IS NULL ORDER BY p.taken_at DESC LIMIT 1)
+            FROM counted c ORDER BY c.n DESC", cancellationToken: ct));
+        var list = new List<PhotoPlace>();
+        foreach (var r in rows)
+        {
+            var p = _places.Get(r.Place);
+            if (p is null) continue;
+            list.Add(new PhotoPlace(p.Id, p.Name, p.NameDe, p.Country, (int)r.Count, r.CoverId,
+                r.CoverUpdatedAt is null ? null : Parse(r.CoverUpdatedAt).Ticks.ToString(CultureInfo.InvariantCulture)));
+        }
+        return list;
     }
 
     // ───────────────────────────── favourites ─────────────────────────────

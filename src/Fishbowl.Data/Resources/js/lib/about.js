@@ -54,6 +54,8 @@
         ["libheif",             "LGPL-3.0", "struktur AG"],
         ["libde265",            "LGPL-3.0", "struktur AG"],
         ["MetadataExtractor",   "Apache-2.0", "Drew Noakes"],
+        // A photo's place by name: towns of more than 1000 people.
+        ["GeoNames",            "CC-BY-4.0", "GeoNames (geonames.org)"],
         ["Discord.Net",         "MIT", "Discord.Net Contributors"],
         ["Serilog",             "Apache-2.0", "Serilog Contributors"],
     ];

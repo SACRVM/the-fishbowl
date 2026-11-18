@@ -42,6 +42,14 @@
         return new Date(wall.getTime() + wall.getTimezoneOffset() * 60000);
     }
 
+    // A town in the UI's language (GeoNames' German name where it differs)
+    // and its country as the browser names it.
+    const uiLang = () => window.sac?.lang?.get?.() || "en";
+    function placeName(p) { return (uiLang() === "de" && p?.nameDe) || p?.name || ""; }
+    function countryName(cc) {
+        try { return new Intl.DisplayNames([uiLang()], { type: "region" }).of(cc) || cc; } catch { return cc || ""; }
+    }
+
     function duration(seconds) {
         if (!seconds && seconds !== 0) return "";
         const s = Math.round(seconds);
@@ -94,7 +102,7 @@
             this._cardMenu = sac.contextMenu(this.querySelector("#pv-cards"), { targets: ".pv-card[data-album]", items: albumItems });
             this._resize = new ResizeObserver(() => this.relayout());
             this._resize.observe(this.scroller);
-            await Promise.all([this.loadAlbums(), this.reload()]);
+            await Promise.all([this.loadAlbums(), this.loadPlaces(), this.reload()]);
             if (!this.isConnected) return;
             this.paintToolbar();
             this._statusTimer = setInterval(() => this.checkStatus(), 10000);
@@ -276,6 +284,9 @@
                             <button type="button" class="pv-row" data-view="favorites">
                                 <sac-icon name="fb-heart"></sac-icon><span class="pv-row-name">${t("favorites", "Favourites")}</span>
                             </button>
+                            <button type="button" class="pv-row" data-view="places">
+                                <sac-icon name="globe"></sac-icon><span class="pv-row-name">${t("places", "Places")}</span><span class="pv-row-count" id="pv-count-places"></span>
+                            </button>
                         </nav>
                         <div class="pv-head">
                             <button type="button" class="pv-head-link" id="pv-albums-link" data-view="albums"
@@ -342,6 +353,7 @@
                 const card = e.target.closest(".pv-card");
                 if (!card) return;
                 if (card.classList.contains("new")) this.newAlbum();
+                else if (card.dataset.place) this.show({ kind: "place", album: null, place: card.dataset.place });
                 else this.show({ kind: "album", album: card.dataset.album });
             });
             this.split.addEventListener("sac:resize", (e) => {
@@ -392,7 +404,7 @@
 
         paintSections() {
             for (const row of this.querySelectorAll(".pv-sections [data-view]")) {
-                const on = this.view.kind === row.dataset.view;
+                const on = this.view.kind === row.dataset.view || (row.dataset.view === "places" && this.view.kind === "place");
                 row.classList.toggle("selected", on);
                 row.setAttribute("aria-current", on ? "page" : "false");
             }
@@ -408,7 +420,16 @@
             const link = this.querySelector("#pv-albums-link");
             link?.classList.toggle("selected", this.view.kind === "albums");
             link?.setAttribute("aria-current", this.view.kind === "albums" ? "page" : "false");
-            if (this.view.kind === "albums") this.paintCards();
+            if (this.view.kind === "albums" || this.view.kind === "places") this.paintCards();
+            const placesCount = this.querySelector("#pv-count-places");
+            if (placesCount) placesCount.textContent = this.places?.length ? String(this.places.length) : "";
+        }
+
+        async loadPlaces() {
+            try { this.places = (await this.api.places()).places || []; }
+            catch (err) { console.error("[fb-photos-view] places failed:", err); this.places = []; }
+            this.paintSections();
+            if (this.view.kind === "places" || this.view.kind === "place") this.paintBar();
         }
 
         coverHtml(album, cls) {
@@ -418,17 +439,28 @@
                 : `<span class="${cls}"><sac-icon name="fb-album"></sac-icon></span>`;
         }
 
-        /** The albums overview: a card per album, its cover, name and size. */
+        /** The albums or places overview: a card each, its cover, name and size. */
         paintCards() {
             const cards = this.querySelector("#pv-cards");
             if (!cards) return;
             const n = (c) => c === 1 ? this.t("count-1", "1 item") : this.t("count", "{n} items", { n: fb.format.num(c) });
-            const cover = (a) => {
+            const cover = (a, icon = "fb-album") => {
                 const url = this.api.albums.coverUrl(a);
                 return `<span class="pv-card-cover">${url
                     ? `<img alt="" loading="lazy" decoding="async" draggable="false" src="${esc(url)}">`
-                    : `<sac-icon name="fb-album"></sac-icon>`}</span>`;
+                    : `<sac-icon name="${icon}"></sac-icon>`}</span>`;
             };
+            if (this.view.kind === "places") {
+                const places = this.places || [];
+                cards.innerHTML = places.length ? places.map((p) => `
+                    <button type="button" class="pv-card" data-place="${esc(p.id)}">
+                        ${cover(p, "globe")}
+                        <span class="pv-card-name">${esc(placeName(p))}</span>
+                        <span class="pv-card-count">${esc(countryName(p.country))} · ${esc(n(p.count))}</span>
+                    </button>`).join("")
+                    : `<p class="pv-albums-empty">${esc(this.t("no-places", "No photos with a place yet."))}</p>`;
+                return;
+            }
             cards.innerHTML = this.albums.map((a) => `
                 <button type="button" class="pv-card" data-album="${esc(a.id)}">
                     ${cover(a)}
@@ -459,12 +491,18 @@
 
         filter() {
             return this.view.kind === "favorites" ? { favorites: true }
-                : this.view.kind === "album" ? { album: this.view.album } : {};
+                : this.view.kind === "album" ? { album: this.view.album }
+                : this.view.kind === "place" ? { place: this.view.place } : {};
         }
 
         currentTitle() {
             if (this.view.kind === "favorites") return this.t("favorites", "Favourites");
             if (this.view.kind === "albums") return this.t("albums-title", "Albums");
+            if (this.view.kind === "places") return this.t("places", "Places");
+            if (this.view.kind === "place") {
+                const p = this.places?.find((x) => x.id === this.view.place);
+                return p ? `${placeName(p)}, ${countryName(p.country)}` : this.t("place", "Place");
+            }
             if (this.view.kind === "album") return this.albums.find((a) => a.id === this.view.album)?.name || this.t("album", "Album");
             return this.t("library", "Library");
         }
@@ -474,13 +512,14 @@
             this.clearMarks(false);
             this.cursor = -1;
             this.scroller.scrollTop = 0;
-            const overview = view.kind === "albums";
+            const overview = view.kind === "albums" || view.kind === "places";
             this.querySelector("#pv-cards").hidden = !overview;
             this.querySelector("#pv-scrollwrap").hidden = overview;
             this.paintSections();
             if (this.split?.collapsed) this.split.show = "end";
             if (overview) {
                 this.querySelector("#pv-empty").hidden = true;
+                if (view.kind === "places") await this.loadPlaces();
                 this.paintBar();
                 this.querySelector("#pv-cards .pv-card")?.focus({ preventScroll: true });
                 return;
@@ -851,12 +890,14 @@
             const title = this.querySelector("#pv-title");
             if (!title) return;
             title.textContent = this.currentTitle();
-            const overview = this.view.kind === "albums";
+            const overview = this.view.kind === "albums" || this.view.kind === "places";
             this.querySelector("#pv-zoom-in").hidden = this.querySelector("#pv-zoom-out").hidden = overview;
             this.querySelector("#pv-add").hidden = overview;
-            const n = overview ? this.albums.length : this.total;
-            const sub = overview
+            const n = this.view.kind === "albums" ? this.albums.length : this.view.kind === "places" ? (this.places?.length ?? 0) : this.total;
+            const sub = this.view.kind === "albums"
                 ? [n === 1 ? this.t("albums-1", "1 album") : this.t("albums-n", "{n} albums", { n: fb.format.num(n) })]
+                : this.view.kind === "places"
+                ? [n === 1 ? this.t("places-1", "1 place") : this.t("places-n", "{n} places", { n: fb.format.num(n) })]
                 : [n === 1 ? this.t("count-1", "1 item") : this.t("count", "{n} items", { n: fb.format.num(n) })];
             if (this._previewsToMake > 0) sub.push(this.t("previews", "making previews… {n} to go", { n: fb.format.num(this._previewsToMake) }));
             this.querySelector("#pv-sub").textContent = sub.join(" · ");
@@ -1309,7 +1350,10 @@
                     detail.width && detail.height ? [this.t("size", "Size"), `${detail.width} × ${detail.height}`] : null,
                     detail.duration ? [this.t("length", "Length"), duration(detail.duration)] : null,
                     detail.latitude != null ? [this.t("place", "Place"),
-                        `<a href="https://www.openstreetmap.org/?mlat=${detail.latitude}&mlon=${detail.longitude}#map=15/${detail.latitude}/${detail.longitude}" target="_blank" rel="noopener noreferrer">${detail.latitude.toFixed(5)}, ${detail.longitude.toFixed(5)}</a>`, true] : null,
+                        `<a href="https://www.openstreetmap.org/?mlat=${detail.latitude}&mlon=${detail.longitude}#map=15/${detail.latitude}/${detail.longitude}" target="_blank" rel="noopener noreferrer"
+                            title="${detail.latitude.toFixed(5)}, ${detail.longitude.toFixed(5)}">${esc(detail.place
+                                ? `${placeName(detail.place)}, ${countryName(detail.place.country)}`
+                                : `${detail.latitude.toFixed(5)}, ${detail.longitude.toFixed(5)}`)}</a>`, true] : null,
                     [this.t("files", "Files"), detail.parts.map((x) => esc(x.path)).join("<br>"), true],
                 ].filter(Boolean);
                 const albums = this.albums.filter((a) => detail.albums.includes(a.id));
@@ -1368,13 +1412,18 @@
 
             // A large preview fetched and decoded before it is shown: the
             // small one stays until then, never an empty stage.
+            // Loaded, then decoded if the browser gets to it soon (a page in
+            // the background may never decode) — and never waited on longer
+            // than a few seconds: then the large one is simply set.
             const preloaded = new Map();
+            const within = (ms, p) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
             function preload(url) {
                 if (!preloaded.has(url)) {
                     const img = new Image();
                     img.decoding = "async";
+                    const loaded = new Promise((done) => { img.onload = img.onerror = () => done(); });
                     img.src = url;
-                    preloaded.set(url, img.decode().catch(() => {}));
+                    preloaded.set(url, within(5000, loaded.then(() => within(400, img.decode().catch(() => {})))));
                     if (preloaded.size > 12) preloaded.delete(preloaded.keys().next().value);
                 }
                 return preloaded.get(url);

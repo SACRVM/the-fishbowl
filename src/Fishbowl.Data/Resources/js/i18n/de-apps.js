@@ -875,4 +875,8 @@ window.sac?.i18n?.add?.("de", {
     "fb.photos.cover-done": "Das ist jetzt das Titelbild des Albums.",
     "fb.photos.cover-reset-done": "Das neueste Foto ist wieder das Titelbild.",
     "fb.photos.failed": "Das hat nicht geklappt.",
+    "fb.photos.places": "Orte",
+    "fb.photos.places-1": "1 Ort",
+    "fb.photos.places-n": "{n} Orte",
+    "fb.photos.no-places": "Noch keine Fotos mit Ort.",
 });

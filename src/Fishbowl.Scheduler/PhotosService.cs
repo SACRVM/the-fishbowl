@@ -58,6 +58,8 @@ public class PhotosService : BackgroundService
                 var seen = await scope.ServiceProvider.GetRequiredService<PhotoIndexer>().RunAsync(ctx, ct);
                 if (seen > 0) _logger.LogDebug("Indexed {Count} photo files in {CtxType}:{CtxId}", seen, ctx.Type, ctx.Id);
                 made += await scope.ServiceProvider.GetRequiredService<PhotoPreviews>().RunAsync(ctx, PreviewsPerPass, ct);
+                // Places by name: cheap (a lookup a photo), so many a pass.
+                await scope.ServiceProvider.GetRequiredService<PhotoRepository>().FillPlacesAsync(ctx, 2000, ct);
             }
             catch (OperationCanceledException) { throw; }
             catch (Fishbowl.Core.Auth.InactiveAccountException) { }   // a pending or disabled account's folder
