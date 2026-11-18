@@ -100,8 +100,15 @@ public sealed record PhotoAlbum(
 /// <summary>A place photos were taken in, with how many and the newest as its cover.</summary>
 public sealed record PhotoPlace(string Id, string Name, string? NameDe, string Country, int Count, string? CoverId, string? CoverVersion);
 
-/// <summary>Which photos a list shows: the library, the favourites, one album or one place.</summary>
-public sealed record PhotoFilter(bool Favorites = false, string? AlbumId = null, string? Place = null)
+/// <summary>
+/// Which photos a list shows: the library, the favourites, one album or one
+/// place — narrowed by a search (<see cref="Query"/>: every word must fit a
+/// year, a month, a place or country, a camera, a file name or a title) and
+/// to a day of the year in earlier years (<see cref="Around"/> "MM-DD" ±
+/// <see cref="Days"/>, taken before <see cref="BeforeYear"/>).
+/// </summary>
+public sealed record PhotoFilter(bool Favorites = false, string? AlbumId = null, string? Place = null,
+    string? Query = null, string? Around = null, int Days = 0, int? BeforeYear = null)
 {
     public static readonly PhotoFilter All = new();
 }

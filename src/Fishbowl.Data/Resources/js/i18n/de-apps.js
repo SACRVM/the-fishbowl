@@ -879,4 +879,12 @@ window.sac?.i18n?.add?.("de", {
     "fb.photos.places-1": "1 Ort",
     "fb.photos.places-n": "{n} Orte",
     "fb.photos.no-places": "Noch keine Fotos mit Ort.",
+    "fb.photos.search": "Suchen: Lissabon, Juli 2019, Canon …",
+    "fb.photos.search-label": "Fotos durchsuchen",
+    "fb.photos.on-this-day": "An diesem Tag",
+    "fb.photos.this-week": "Diese Woche in früheren Jahren",
+    "fb.photos.empty-search": "Nichts gefunden für „{q}“.",
+    "fb.photos.empty-on-this-day": "Keine Fotos von diesen Tagen aus früheren Jahren.",
+    "fb.photos.year-ago": "vor 1 Jahr",
+    "fb.photos.years-ago": "vor {n} Jahren",
 });

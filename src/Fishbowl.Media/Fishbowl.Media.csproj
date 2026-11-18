@@ -20,6 +20,7 @@
   <!-- Towns for a photo's place: GeoNames (CC BY 4.0), built by tools/places-data. -->
   <ItemGroup>
     <EmbeddedResource Include="Places/places.tsv.gz" LogicalName="Fishbowl.Media.places.tsv.gz" />
+    <EmbeddedResource Include="Places/countries.tsv" LogicalName="Fishbowl.Media.countries.tsv" />
   </ItemGroup>
 
 </Project>

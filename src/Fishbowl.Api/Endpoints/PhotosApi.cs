@@ -19,8 +19,10 @@ namespace Fishbowl.Api.Endpoints;
 // The Photos app (spec 2026-10-30-photos-design), both workspaces
 // (/api/v1/photos/… and /api/v1/spaces/<slug>/photos/…). Cookie only for
 // now: what an agent may do with a family's photos is a later decision.
-//   GET    …/months?favorites=&album=&place= the timeline's sections, newest first
-//   GET    …?month=YYYY-MM&favorites=&album=&place= one month's photos, newest first
+//   GET    …/months?favorites=&album=&place=&q=&around=&days=&before=   the timeline's sections, newest first
+//   GET    …?month=YYYY-MM&…the same…       one month's photos, newest first
+//          q: every word a year, a month (en/de), a place or country, a camera, a file name or a title;
+//          around=MM-DD (± days 0–15) and before=<year>: that day in earlier years
 //   GET    …/places                          the towns there are photos of (GeoNames, shipped), with counts and covers
 //   GET    …/{id}                            a photo with its parts and albums
 //   GET    …/{id}/preview/{s|l}?v=           its preview (WebP); 404 preview_not_ready
@@ -84,9 +86,26 @@ public static class PhotosApi
         version = p.UpdatedAt.Ticks.ToString(CultureInfo.InvariantCulture),
     };
 
-    private static PhotoFilter FilterOf(bool? favorites, string? album, string? place = null) =>
-        new(Favorites: favorites == true, AlbumId: string.IsNullOrWhiteSpace(album) ? null : album,
-            Place: string.IsNullOrWhiteSpace(place) ? null : place);
+    private static readonly Regex DayPattern = new(@"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$", RegexOptions.CultureInvariant);
+
+    // The list's narrowing from the query string: favourites, an album, a
+    // place, a search (q), a day of the year in earlier years (around=MM-DD,
+    // days=0–15, before=<year>).
+    private static PhotoFilter FilterOf(HttpRequest r)
+    {
+        string? S(string k) => r.Query.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v.ToString().Trim() : null;
+        int? I(string k) => int.TryParse(S(k), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : null;
+        var around = S("around");
+        var q = S("q");
+        return new PhotoFilter(
+            Favorites: S("favorites") == "true",
+            AlbumId: S("album"),
+            Place: S("place"),
+            Query: q is { Length: > 200 } ? q[..200] : q,
+            Around: around is not null && DayPattern.IsMatch(around) ? around : null,
+            Days: Math.Clamp(I("days") ?? 0, 0, 15),
+            BeforeYear: I("before"));
+    }
 
     // A town as the client shows it: its name in the UI's language (German
     // where it differs) and the country's ISO code, which the browser names.
@@ -103,15 +122,15 @@ public static class PhotosApi
     {
         var tag = space ? "Space" : "";
 
-        g.MapGet("/months", (bool? favorites, string? album, string? place, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
-            Results.Ok(new { months = await photos.MonthsAsync(t.Ctx, FilterOf(favorites, album, place), ct) })))
+        g.MapGet("/months", (HttpContext http, CancellationToken _) => Run(http, space, write: false, async (t, photos, ct) =>
+            Results.Ok(new { months = await photos.MonthsAsync(t.Ctx, FilterOf(http.Request), ct) })))
             .WithName($"List{tag}PhotoMonths").WithSummary("The timeline's months with how many photos each, newest first.");
 
-        g.MapGet("", (string? month, bool? favorites, string? album, string? place, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
+        g.MapGet("", (string? month, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
         {
             if (month is null || !MonthPattern.IsMatch(month))
                 return ApiErrors.BadRequest("month_invalid", "month is YYYY-MM.");
-            var list = await photos.MonthAsync(t.Ctx, FilterOf(favorites, album, place), month, ct);
+            var list = await photos.MonthAsync(t.Ctx, FilterOf(http.Request), month, ct);
             return Results.Ok(new { month, photos = list.Select(Item) });
         })).WithName($"List{tag}Photos").WithSummary("One month's photos, newest first.");
 

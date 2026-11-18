@@ -22,6 +22,8 @@
  *           ellipsised), tail (muted). Absent = the app has no list. The
  *           list runs to the tile's bottom edge and fades out there.
  *   empty   the line shown when `items` is an empty list
+ *   pictures  image URLs in place of `items` (Photos), shown as square
+ *           cells — Fishbowl's own tiles only: an app's model is text
  *
  * A provider is { load(ws) → data, present(data, now) → model, clock? }.
  * `load` is the only part that talks to the server (always the workspace the
@@ -357,6 +359,50 @@
             },
         },
 
+        // Photos: the day in earlier years — or, with fewer than a handful,
+        // the week around it, then the month — else the newest; as pictures
+        // (the small previews, cached for good).
+        "builtin:photos": {
+            async load(ws) {
+                const api = fb.api.photos.in(ws);
+                const now = new Date();
+                const pad = (n) => String(n).padStart(2, "0");
+                const day = { around: `${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, before: now.getFullYear() };
+                const all = (await api.months()).months || [];
+                let kind = "newest", f = {}, months = [];
+                for (const [k, days] of [["day", 0], ["week", 3], ["month", 15]]) {
+                    const found = (await api.months({ ...day, days })).months || [];
+                    const n = found.reduce((s, m) => s + m.count, 0);
+                    if (n > months.reduce((s, m) => s + m.count, 0)) { kind = k; f = { ...day, days }; months = found; }
+                    if (n >= 4) break;
+                }
+                if (!months.length) months = all.slice(0, 2);
+                const photos = [];
+                for (const m of months) {
+                    photos.push(...((await api.month(m.month, f)).photos || []));
+                    if (photos.length >= MAX_ITEMS) break;
+                }
+                return {
+                    total: all.reduce((n, m) => n + m.count, 0),
+                    kind,
+                    years: [...new Set(months.map((m) => m.month.slice(0, 4)))],
+                    pictures: photos.filter((p) => p.preview).slice(0, MAX_ITEMS).map((p) => api.previewUrl(p, "s")),
+                };
+            },
+            present({ total, kind, years, pictures }) {
+                const sub = !total ? "" : kind === "day" ? `${t("fb.desk.live.on-this-day", "On this day")} · ${years.slice(0, 3).join(", ")}`
+                    : kind === "week" ? t("fb.desk.live.this-week", "This week in earlier years")
+                    : kind === "month" ? t("fb.desk.live.this-time", "Around this time in earlier years")
+                    : t("fb.desk.live.newest", "The newest");
+                return {
+                    main: count(total, "1 photo", "{n} photos", "fb.desk.live.photos"),
+                    sub,
+                    pictures,
+                    empty: t("fb.desk.live.no-photos", "No photos yet"),
+                };
+            },
+        },
+
         "builtin:messages": {
             async load() {
                 const [count, list] = await Promise.all([fb.api.messages.unreadCount(), fb.api.messages.list()]);
@@ -396,7 +442,25 @@
         if (sub.length) status.append(el("div", "tl-sub", sub.join(" · ")));
         root.append(status);
 
-        if (Array.isArray(model.items)) {
+        if (Array.isArray(model.pictures)) {
+            if (model.pictures.length) {
+                const list = el("ul", "tl-items tl-pics");
+                for (const url of model.pictures) {
+                    const cell = el("li");
+                    const img = el("img");
+                    img.alt = "";
+                    img.loading = "lazy";
+                    img.decoding = "async";
+                    img.draggable = false;
+                    img.src = url;
+                    cell.append(img);
+                    list.append(cell);
+                }
+                root.append(list);
+            } else if (model.empty) {
+                root.append(el("div", "tl-empty", model.empty));
+            }
+        } else if (Array.isArray(model.items)) {
             if (model.items.length) {
                 const list = el("ul", "tl-items");
                 for (const item of model.items) {

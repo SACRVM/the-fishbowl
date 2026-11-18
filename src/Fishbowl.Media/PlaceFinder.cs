@@ -23,11 +23,49 @@ public sealed class PlaceFinder
     public static PlaceFinder Shared { get; } = new();
 
     private readonly Lazy<Table> _table;
+    private readonly Lazy<(string Key, string Iso)[]> _countries;
 
-    public PlaceFinder() : this(() => typeof(PlaceFinder).Assembly.GetManifestResourceStream("Fishbowl.Media.places.tsv.gz")) { }
+    public PlaceFinder() : this(
+        () => typeof(PlaceFinder).Assembly.GetManifestResourceStream("Fishbowl.Media.places.tsv.gz"),
+        () => typeof(PlaceFinder).Assembly.GetManifestResourceStream("Fishbowl.Media.countries.tsv"))
+    { }
 
-    /// <summary>A table from another source — the tests' own.</summary>
-    public PlaceFinder(Func<Stream?> open) => _table = new Lazy<Table>(() => Table.Load(open()));
+    /// <summary>Tables from another source — the tests' own.</summary>
+    public PlaceFinder(Func<Stream?> open, Func<Stream?>? countries = null)
+    {
+        _table = new Lazy<Table>(() => Table.Load(open()));
+        _countries = new Lazy<(string, string)[]>(() => LoadCountries(countries?.Invoke()));
+    }
+
+    /// <summary>The ISO codes of the countries one of whose names (English
+    /// or German) is <paramref name="text"/> or, from three letters on,
+    /// starts with it.</summary>
+    public IReadOnlyList<string> CountriesNamed(string text)
+    {
+        var key = Fold(text);
+        if (key.Length < 2) return [];
+        return _countries.Value
+            .Where(c => c.Key == key || (key.Length >= 3 && c.Key.StartsWith(key, StringComparison.Ordinal)))
+            .Select(c => c.Iso).Distinct().ToList();
+    }
+
+    private static (string, string)[] LoadCountries(Stream? source)
+    {
+        if (source is null) return [];
+        var list = new List<(string, string)>();
+        using var reader = new StreamReader(source, Encoding.UTF8);
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            var c = line.Split('\t');
+            if (c.Length < 2 || c[0].Length != 2) continue;
+            list.Add((Fold(c[1]), c[0]));
+            if (c.Length > 2)
+                foreach (var de in c[2].Split('|', StringSplitOptions.RemoveEmptyEntries))
+                    list.Add((Fold(de), c[0]));
+        }
+        return list.ToArray();
+    }
 
     public bool Available => _table.Value.Places.Length > 0;
 

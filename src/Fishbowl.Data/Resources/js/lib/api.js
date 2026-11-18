@@ -611,6 +611,8 @@
             if (f.favorites) qs.set("favorites", "true");
             if (f.album) qs.set("album", f.album);
             if (f.place) qs.set("place", f.place);
+            if (f.q) qs.set("q", f.q);
+            if (f.around) { qs.set("around", f.around); qs.set("days", String(f.days ?? 0)); if (f.before) qs.set("before", String(f.before)); }
             return qs;
         };
         const json = (method, body) => ({ method, body: JSON.stringify(body) });

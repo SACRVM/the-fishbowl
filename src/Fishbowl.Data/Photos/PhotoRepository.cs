@@ -65,7 +65,50 @@ public sealed class PhotoRepository
         JsonSerializer.Deserialize<string[]>(r.Keywords) ?? [], r.Thumb == PhotoThumbStates.Made, r.CreatedBy,
         Parse(r.CreatedAt), Parse(r.UpdatedAt), string.IsNullOrEmpty(r.Place) ? null : r.Place, r.Country);
 
-    private static (string Where, DynamicParameters Args) Filter(PhotoFilter f)
+    // Month names a search knows, English and German, full and short.
+    private static readonly Dictionary<string, int> MonthWords = new(StringComparer.Ordinal)
+    {
+        ["jan"] = 1,
+        ["january"] = 1,
+        ["januar"] = 1,
+        ["janner"] = 1,
+        ["feb"] = 2,
+        ["february"] = 2,
+        ["februar"] = 2,
+        ["mar"] = 3,
+        ["march"] = 3,
+        ["marz"] = 3,
+        ["maerz"] = 3,
+        ["apr"] = 4,
+        ["april"] = 4,
+        ["may"] = 5,
+        ["mai"] = 5,
+        ["jun"] = 6,
+        ["june"] = 6,
+        ["juni"] = 6,
+        ["jul"] = 7,
+        ["july"] = 7,
+        ["juli"] = 7,
+        ["aug"] = 8,
+        ["august"] = 8,
+        ["sep"] = 9,
+        ["sept"] = 9,
+        ["september"] = 9,
+        ["oct"] = 10,
+        ["okt"] = 10,
+        ["october"] = 10,
+        ["oktober"] = 10,
+        ["nov"] = 11,
+        ["november"] = 11,
+        ["dec"] = 12,
+        ["dez"] = 12,
+        ["december"] = 12,
+        ["dezember"] = 12,
+    };
+
+    public const int MaxQueryWords = 8;
+
+    private (string Where, DynamicParameters Args) Filter(PhotoFilter f)
     {
         var where = "p.gone_at IS NULL";
         var args = new DynamicParameters();
@@ -79,6 +122,47 @@ public sealed class PhotoRepository
         {
             where += " AND p.place = @place";
             args.Add("place", f.Place);
+        }
+        if (!string.IsNullOrWhiteSpace(f.Query))
+        {
+            var words = f.Query.Split((char[])[' ', '\t', ',', ';'], StringSplitOptions.RemoveEmptyEntries).Take(MaxQueryWords).ToArray();
+            for (var i = 0; i < words.Length; i++)
+            {
+                var word = words[i];
+                var key = PlaceFinder.Fold(word);
+                if (key.Length == 4 && int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var year) && year is >= 1900 and <= 2100)
+                {
+                    where += $" AND p.month LIKE @y{i}";
+                    args.Add($"y{i}", $"{year:D4}-%");
+                    continue;
+                }
+                if (MonthWords.TryGetValue(key.TrimEnd('.'), out var month))
+                {
+                    where += $" AND substr(p.month, 6, 2) = @m{i}";
+                    args.Add($"m{i}", month.ToString("D2", CultureInfo.InvariantCulture));
+                    continue;
+                }
+                var like = "%" + word.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+                where += $@" AND (p.place IN @pl{i} OR p.country IN @co{i}
+                             OR p.camera LIKE @t{i} ESCAPE '\' OR p.path LIKE @t{i} ESCAPE '\'
+                             OR p.title LIKE @t{i} ESCAPE '\' OR p.description LIKE @t{i} ESCAPE '\')";
+                args.Add($"pl{i}", _places.Named(word).Select(p => p.Id).ToArray());
+                args.Add($"co{i}", _places.CountriesNamed(word).ToArray());
+                args.Add($"t{i}", like);
+            }
+        }
+        if (f.Around is { Length: 5 } around)
+        {
+            // The wall-clock day the camera saw, in the same year as the day asked for.
+            const string local = "date(p.taken_at, coalesce(p.taken_offset, 0) || ' minutes')";
+            where += $@" AND abs(julianday(strftime('%Y', {local}) || '-' || @around) - julianday({local})) <= @days";
+            args.Add("around", around);
+            args.Add("days", Math.Clamp(f.Days, 0, 15));
+            if (f.BeforeYear is { } before)
+            {
+                where += $" AND CAST(strftime('%Y', {local}) AS INTEGER) < @before";
+                args.Add("before", before);
+            }
         }
         return (where, args);
     }

@@ -296,6 +296,14 @@ class FbHubView extends HTMLElement {
                     padding: 0.2rem 0;
                 }
                 fb-hub-view .tl-items > li[hidden] { display: none; }
+                /* Pictures in place of rows (Photos): square cells filling the
+                   width, clipped and faded at the bottom like the rows. */
+                fb-hub-view .tl-items.tl-pics { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 4px; }
+                fb-hub-view .tl-pics > li {
+                    grid-column: auto; display: block; padding: 0; aspect-ratio: 1;
+                    border-radius: var(--radius-s); overflow: hidden; background: var(--field);
+                }
+                fb-hub-view .tl-pics img { width: 100%; height: 100%; object-fit: cover; display: block; }
                 fb-hub-view .tl-lead { color: var(--tl-accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
                 fb-hub-view .tl-lead:not(:empty) { padding-right: 0.8rem; }
                 fb-hub-view .tl-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -777,7 +785,7 @@ class FbHubView extends HTMLElement {
             if (live && this._writable && CREATE[e.key]) tile.appendChild(this._newButton(e));
             if (live) {
                 tile.classList.add("has-live", `live-${e.size}`);
-                if (!Array.isArray(live.items)) tile.classList.add("no-items");
+                if (!Array.isArray(live.items) && !Array.isArray(live.pictures)) tile.classList.add("no-items");
             }
             if (e.size === "wide" || e.size === "large") tile.classList.add("size-" + e.size);
             if (e.size === "small") {

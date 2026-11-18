@@ -101,6 +101,113 @@ public class PhotosApiTests : IClassFixture<WebApplicationFactory<Program>>, IDi
         return c.PostAsync($"{prefix}/upload?name={Uri.EscapeDataString(name)}", content, Ct);
     }
 
+    private static byte[] Shot(string taken, double? lat = null, double? lon = null, string? make = null, string? model = null)
+    {
+        using var image = new MagickImage(new MagickColor("SeaGreen"), 120, 80);
+        var exif = new ExifProfile();
+        exif.SetValue(ExifTag.DateTimeOriginal, taken);
+        exif.SetValue(ExifTag.OffsetTimeOriginal, "+01:00");
+        if (make is not null) exif.SetValue(ExifTag.Make, make);
+        if (model is not null) exif.SetValue(ExifTag.Model, model);
+        if (lat is { } la && lon is { } lo)
+        {
+            static Rational[] Dms(double v)
+            {
+                v = Math.Abs(v);
+                var d = Math.Floor(v);
+                var m = Math.Floor((v - d) * 60);
+                var sec = ((v - d) * 60 - m) * 60;
+                return [new Rational((uint)d, 1), new Rational((uint)m, 1), new Rational((uint)Math.Round(sec * 100), 100)];
+            }
+            exif.SetValue(ExifTag.GPSLatitudeRef, la >= 0 ? "N" : "S");
+            exif.SetValue(ExifTag.GPSLatitude, Dms(la));
+            exif.SetValue(ExifTag.GPSLongitudeRef, lo >= 0 ? "E" : "W");
+            exif.SetValue(ExifTag.GPSLongitude, Dms(lo));
+        }
+        image.SetProfile(exif);
+        return image.ToByteArray(MagickFormat.Jpeg);
+    }
+
+    // Places by name (GeoNames, shipped), the photos of a place, the search
+    // (years, months en/de, places and countries en/de, cameras, file names),
+    // a day of the year in earlier years, and an album's chosen cover.
+    [Fact]
+    public async Task Places_Search_OnThisDay_AndAlbumCovers()
+    {
+        var c = As(Owner);
+        const string P = "/api/v1/photos";
+        string Id(JsonElement e) => e.GetProperty("id").GetString()!;
+        var lisbon = Id(await Ok(await Upload(c, P, "IMG_0001.jpg", Shot("2024:07:01 18:30:00", 38.7139, -9.1334, "Apple", "iPhone 15"))));
+        var paris = Id(await Ok(await Upload(c, P, "IMG_0002.jpg", Shot("2023:11:18 10:00:00", 48.8530, 2.3499, "Canon", "EOS R6"))));
+        var hamburg = Id(await Ok(await Upload(c, P, "IMG_0003.jpg", Shot("2022:11:19 09:00:00", 53.5507, 9.9930))));
+        var xmas = Id(await Ok(await Upload(c, P, "Weihnachten.jpg", Shot("2024:12:24 19:00:00"))));
+
+        using (var scope = _factory.Services.CreateScope())
+            Assert.Equal(3, await scope.ServiceProvider.GetRequiredService<Fishbowl.Data.Photos.PhotoRepository>()
+                .FillPlacesAsync(Fishbowl.Core.ContextRef.User(Owner), 100, Ct));
+
+        var places = (await Ok(await c.GetAsync($"{P}/places", Ct))).GetProperty("places").EnumerateArray().ToList();
+        Assert.Equal(["Hamburg", "Lisbon", "Paris"], places.Select(p => p.GetProperty("name").GetString()).Order());
+        var lis = places.Single(p => p.GetProperty("name").GetString() == "Lisbon");
+        Assert.Equal("Lissabon", lis.GetProperty("nameDe").GetString());
+        Assert.Equal("PT", lis.GetProperty("country").GetString());
+        Assert.Equal(lisbon, lis.GetProperty("coverId").GetString());
+        var detail = await Ok(await c.GetAsync($"{P}/{lisbon}", Ct));
+        Assert.Equal("Lisbon", detail.GetProperty("place").GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, (await Ok(await c.GetAsync($"{P}/{xmas}", Ct))).GetProperty("place").ValueKind);
+        var atLisbon = await Ok(await c.GetAsync($"{P}/months?place={Id(lis)}", Ct));
+        Assert.Equal("2024-07", Assert.Single(atLisbon.GetProperty("months").EnumerateArray()).GetProperty("month").GetString());
+
+        async Task<string[]> Found(string query)
+        {
+            var months = (await Ok(await c.GetAsync($"{P}/months?{query}", Ct))).GetProperty("months").EnumerateArray()
+                .Select(m => m.GetProperty("month").GetString()!).ToList();
+            var ids = new List<string>();
+            foreach (var m in months)
+                ids.AddRange((await Ok(await c.GetAsync($"{P}?month={m}&{query}", Ct))).GetProperty("photos").EnumerateArray().Select(Id));
+            return ids.Order().ToArray();
+        }
+        string[] Of(params string[] ids) => ids.Order().ToArray();
+        Assert.Equal(Of(lisbon), await Found("q=lissabon"));
+        Assert.Equal(Of(lisbon), await Found("q=Lisb"));
+        Assert.Equal(Of(lisbon), await Found("q=Portugal"));
+        Assert.Equal(Of(hamburg), await Found("q=deutschland"));
+        Assert.Equal(Of(paris), await Found("q=Frankreich"));
+        Assert.Empty(await Found("q=spanien"));
+        Assert.Equal(Of(lisbon, xmas), await Found("q=2024"));
+        Assert.Equal(Of(lisbon), await Found("q=juli%202024"));
+        Assert.Equal(Of(paris, hamburg), await Found("q=November"));
+        Assert.Equal(Of(paris), await Found("q=canon"));
+        Assert.Equal(Of(xmas), await Found("q=weihnachten"));
+        Assert.Empty(await Found("q=hamburg%202023"));
+        Assert.Empty(await Found("q=100%25"));
+
+        // That day in earlier years: 18 November, then a day either side.
+        Assert.Equal(Of(paris), await Found("around=11-18&days=0&before=2026"));
+        Assert.Equal(Of(paris, hamburg), await Found("around=11-18&days=1&before=2026"));
+        Assert.Equal(Of(hamburg), await Found("around=11-18&days=1&before=2023"));
+
+        // An album's cover: its newest, else the one chosen while it is in it.
+        var album = Id(await Ok(await c.PostAsync($"{P}/albums", Body(new { name = "Trips" }), Ct)));
+        await Ok(await c.PostAsync($"{P}/albums/{album}/items", Body(new { ids = new[] { lisbon, paris } }), Ct));
+        JsonElement Album(JsonElement list) => list.GetProperty("albums").EnumerateArray().Single(a => Id(a) == album);
+        var a1 = Album(await Ok(await c.GetAsync($"{P}/albums", Ct)));
+        Assert.Equal(lisbon, a1.GetProperty("coverId").GetString());
+        Assert.False(a1.GetProperty("coverChosen").GetBoolean());
+        Assert.False(string.IsNullOrEmpty(a1.GetProperty("coverVersion").GetString()));
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PutAsync($"{P}/albums/{album}/cover", Body(new { photoId = paris }), Ct)).StatusCode);
+        var a2 = Album(await Ok(await c.GetAsync($"{P}/albums", Ct)));
+        Assert.Equal(paris, a2.GetProperty("coverId").GetString());
+        Assert.True(a2.GetProperty("coverChosen").GetBoolean());
+        var refused = await c.PutAsync($"{P}/albums/{album}/cover", Body(new { photoId = hamburg }), Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Contains("not_in_album", await refused.Content.ReadAsStringAsync(Ct));
+        // Taken out of the album, the chosen cover lets the newest back.
+        await Ok(await c.PostAsync($"{P}/albums/{album}/items/remove", Body(new { ids = new[] { paris } }), Ct));
+        Assert.Equal(lisbon, Album(await Ok(await c.GetAsync($"{P}/albums", Ct))).GetProperty("coverId").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PutAsync($"{P}/albums/{album}/cover", Body(new { photoId = (string?)null }), Ct)).StatusCode);
+    }
+
     [Fact]
     public async Task Upload_Timeline_Preview_Favourite_Albums_Trash()
     {

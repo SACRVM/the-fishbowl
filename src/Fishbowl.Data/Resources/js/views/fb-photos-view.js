@@ -118,6 +118,7 @@
         disconnectedCallback() {
             if (this._onIntent) window.removeEventListener("fb:intent", this._onIntent);
             clearInterval(this._statusTimer);
+            clearTimeout(this._searchTimer);
             cancelAnimationFrame(this._raf);
             this._resize?.disconnect();
             this._menu?.destroy();
@@ -142,6 +143,8 @@
                     fb-photos-view [hidden] { display: none !important; }
                     fb-photos-view .pv-side { height: 100%; background: var(--panel); display: flex; flex-direction: column; }
                     fb-photos-view .pv-sections { padding: 12px 12px 4px; display: grid; gap: 2px; }
+                    fb-photos-view .pv-search { padding: 12px 12px 0; }
+                    fb-photos-view .pv-search input { width: 100%; box-sizing: border-box; }
                     fb-photos-view .pv-head { display: flex; align-items: center; gap: 2px; padding: 14px 12px 6px 24px; }
                     fb-photos-view .pv-head-title {
                         flex: 1; font-family: 'Outfit', sans-serif; font-weight: 700; font-size: 11px;
@@ -277,12 +280,19 @@
                 <sac-split id="pv-split" collapse show="end" position="${this._splitPosition()}" min-start="200px" min-end="360px"
                            aria-label="${t("resize", "Resize the albums list")}">
                     <aside class="pv-side" slot="start">
+                        <div class="pv-search">
+                            <input type="search" id="pv-search" autocomplete="off" spellcheck="false"
+                                   placeholder="${t("search", "Search: Lisbon, July 2019, Canon…")}" aria-label="${t("search-label", "Search photos")}">
+                        </div>
                         <nav class="pv-sections" aria-label="${t("sections", "Library")}">
                             <button type="button" class="pv-row" data-view="library">
                                 <sac-icon name="image"></sac-icon><span class="pv-row-name">${t("library", "Library")}</span><span class="pv-row-count" id="pv-count-library"></span>
                             </button>
                             <button type="button" class="pv-row" data-view="favorites">
                                 <sac-icon name="fb-heart"></sac-icon><span class="pv-row-name">${t("favorites", "Favourites")}</span>
+                            </button>
+                            <button type="button" class="pv-row" data-view="onthisday">
+                                <sac-icon name="clock"></sac-icon><span class="pv-row-name">${t("on-this-day", "On this day")}</span>
                             </button>
                             <button type="button" class="pv-row" data-view="places">
                                 <sac-icon name="globe"></sac-icon><span class="pv-row-name">${t("places", "Places")}</span><span class="pv-row-count" id="pv-count-places"></span>
@@ -348,6 +358,20 @@
                 if (row) this.show({ kind: "album", album: row.dataset.album });
             });
             this.querySelector("#pv-new-album").addEventListener("click", () => this.newAlbum());
+            // The search narrows as you type; empty, the library again.
+            const search = this.querySelector("#pv-search");
+            search.addEventListener("input", () => {
+                clearTimeout(this._searchTimer);
+                this._searchTimer = setTimeout(() => {
+                    const q = search.value.trim();
+                    if (q) this.show({ kind: "search", album: null, q }, { keepFocus: true });
+                    else if (this.view.kind === "search") this.show({ kind: "library", album: null }, { keepFocus: true });
+                }, 300);
+            });
+            search.addEventListener("keydown", (e) => {
+                if (e.key === "ArrowDown" || e.key === "Enter") { e.preventDefault(); this.scroller.focus({ preventScroll: true }); if (this.cursor < 0 && this.total) { this.cursor = 0; this.paint(); } }
+                if (e.key === "Escape" && search.value) { e.preventDefault(); e.stopPropagation(); search.value = ""; search.dispatchEvent(new Event("input")); }
+            });
             this.querySelector("#pv-albums-link").addEventListener("click", () => this.show({ kind: "albums", album: null }));
             this.querySelector("#pv-cards").addEventListener("click", (e) => {
                 const card = e.target.closest(".pv-card");
@@ -490,15 +514,27 @@
         }
 
         filter() {
-            return this.view.kind === "favorites" ? { favorites: true }
-                : this.view.kind === "album" ? { album: this.view.album }
-                : this.view.kind === "place" ? { place: this.view.place } : {};
+            const v = this.view;
+            return v.kind === "favorites" ? { favorites: true }
+                : v.kind === "album" ? { album: v.album }
+                : v.kind === "place" ? { place: v.place }
+                : v.kind === "search" ? { q: v.q }
+                : v.kind === "onthisday" ? { around: v.around, days: v.days, before: v.before } : {};
+        }
+
+        /** Today's day in earlier years: the day itself, else the week around it. */
+        onThisDay() {
+            const now = new Date();
+            const pad = (n) => String(n).padStart(2, "0");
+            return { kind: "onthisday", album: null, around: `${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, days: 0, before: now.getFullYear() };
         }
 
         currentTitle() {
             if (this.view.kind === "favorites") return this.t("favorites", "Favourites");
             if (this.view.kind === "albums") return this.t("albums-title", "Albums");
             if (this.view.kind === "places") return this.t("places", "Places");
+            if (this.view.kind === "search") return `“${this.view.q}”`;
+            if (this.view.kind === "onthisday") return this.view.days ? this.t("this-week", "This week in earlier years") : this.t("on-this-day", "On this day");
             if (this.view.kind === "place") {
                 const p = this.places?.find((x) => x.id === this.view.place);
                 return p ? `${placeName(p)}, ${countryName(p.country)}` : this.t("place", "Place");
@@ -507,7 +543,9 @@
             return this.t("library", "Library");
         }
 
-        async show(view) {
+        async show(view, { keepFocus = false } = {}) {
+            if (view.kind === "onthisday" && !view.around) view = this.onThisDay();
+            if (view.kind !== "search") { const s = this.querySelector("#pv-search"); if (s && s.value) s.value = ""; }
             this.view = view;
             this.clearMarks(false);
             this.cursor = -1;
@@ -525,7 +563,12 @@
                 return;
             }
             await this.reload();
-            this.scroller.focus({ preventScroll: true });
+            // Nothing on the day itself: the week around it.
+            if (view.kind === "onthisday" && view.days === 0 && this.total === 0 && this.view === view) {
+                this.view = { ...view, days: 3 };
+                await this.reload();
+            }
+            if (!keepFocus) this.scroller.focus({ preventScroll: true });
         }
 
         // ───────────────────────────── data ─────────────────────────────
@@ -755,8 +798,12 @@
                     ${writer ? `<button type="button" class="btn primary" id="pv-empty-add"><sac-icon name="plus"></sac-icon> ${esc(this.t("add", "Add photos"))}</button>` : ""}`;
                 el.querySelector("#pv-empty-add")?.addEventListener("click", () => this.pick());
             } else {
-                el.innerHTML = `<sac-icon name="${this.view.kind === "favorites" ? "fb-heart" : "fb-album"}"></sac-icon>
-                    <h3>${esc(this.view.kind === "favorites" ? this.t("empty-favorites", "No favourites yet") : this.t("empty-album", "This album is empty"))}</h3>`;
+                const k = this.view.kind;
+                const [icon, text] = k === "favorites" ? ["fb-heart", this.t("empty-favorites", "No favourites yet")]
+                    : k === "search" ? ["search", this.t("empty-search", "Nothing found for “{q}”.", { q: this.view.q })]
+                    : k === "onthisday" ? ["clock", this.t("empty-on-this-day", "No photos from these days in earlier years.")]
+                    : ["fb-album", this.t("empty-album", "This album is empty")];
+                el.innerHTML = `<sac-icon name="${icon}"></sac-icon><h3>${esc(text)}</h3>`;
             }
         }
 
@@ -786,7 +833,12 @@
                     el.className = "pv-month";
                     el.style.top = `${b.top}px`;
                     const [y, m] = b.month.split("-").map(Number);
-                    el.innerHTML = `${esc(fb.format.monthYear(new Date(y, m - 1, 1)))}<span class="pv-month-count">${b.count}</span>`;
+                    // In "On this day" a section is a year: how long ago it is.
+                    const ago = this.view.kind === "onthisday" ? new Date().getFullYear() - y : 0;
+                    const label = ago > 0
+                        ? `${y} · ${ago === 1 ? this.t("year-ago", "1 year ago") : this.t("years-ago", "{n} years ago", { n: ago })}`
+                        : fb.format.monthYear(new Date(y, m - 1, 1));
+                    el.innerHTML = `${esc(label)}<span class="pv-month-count">${b.count}</span>`;
                     this.canvas.appendChild(el);
                     this.nodes.set(hk, el);
                 }
