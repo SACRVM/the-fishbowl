@@ -28,6 +28,7 @@ namespace Fishbowl.Api.Endpoints;
 //   POST   …/upload?name=                    writers: the file as the body
 //   GET    …/albums, POST …/albums { name }, PATCH|DELETE …/albums/{id},
 //   POST   …/albums/{id}/items { ids }, POST …/albums/{id}/items/remove { ids }
+//   PUT    …/albums/{id}/cover { photoId }  one of its photos, null = its newest
 //   GET    …/status                          what the server can preview, how far it is
 public static class PhotosApi
 {
@@ -88,6 +89,7 @@ public static class PhotosApi
     public sealed record IdsBody(string[]? Ids);
     public sealed record FavoriteBody(string[]? Ids, bool Favorite);
     public sealed record AlbumBody(string? Name);
+    public sealed record CoverBody(string? PhotoId);
 
     private static string[] Ids(string[]? ids) => (ids ?? []).Where(i => !string.IsNullOrWhiteSpace(i)).ToArray();
 
@@ -189,6 +191,12 @@ public static class PhotosApi
             await photos.DeleteAlbumAsync(t.Ctx, id, ct);
             return Results.NoContent();
         })).WithName($"Delete{tag}PhotoAlbum").WithSummary("Deletes an album; its photos stay in the library.");
+
+        g.MapPut("/albums/{id}/cover", (string id, CoverBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
+        {
+            await photos.SetCoverAsync(t.Ctx, id, string.IsNullOrWhiteSpace(body.PhotoId) ? null : body.PhotoId, ct);
+            return Results.NoContent();
+        })).WithName($"Set{tag}PhotoAlbumCover").WithSummary("Makes one of an album's photos its cover (null: its newest).");
 
         g.MapPost("/albums/{id}/items", (string id, IdsBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
             Results.Ok(new { added = await photos.AddToAlbumAsync(t.Ctx, id, Ids(body.Ids), ct) })))

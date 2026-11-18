@@ -632,6 +632,11 @@
                 remove: (id) => request(`${b()}/albums/${encodeURIComponent(id)}`, { method: "DELETE" }),
                 add:    (id, ids) => request(`${b()}/albums/${encodeURIComponent(id)}/items`, json("POST", { ids })),
                 take:   (id, ids) => request(`${b()}/albums/${encodeURIComponent(id)}/items/remove`, json("POST", { ids })),
+                // One of its photos as the cover; null → its newest.
+                cover:  (id, photoId) => request(`${b()}/albums/${encodeURIComponent(id)}/cover`, json("PUT", { photoId })),
+                // An album's cover as a small preview (null without one).
+                coverUrl: (album) => album?.coverId
+                    ? `${base}${b()}/${encodeURIComponent(album.coverId)}/preview/s?v=${encodeURIComponent(album.coverVersion || "")}` : null,
             },
         };
     }

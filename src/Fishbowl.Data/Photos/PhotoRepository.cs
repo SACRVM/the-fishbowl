@@ -155,6 +155,8 @@ public sealed class PhotoRepository
         public double Position { get; set; }
         public long Count { get; set; }
         public string? CoverId { get; set; }
+        public string? CoverUpdatedAt { get; set; }
+        public string? ChosenCover { get; set; }
         public string CreatedAt { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
     }
@@ -162,17 +164,44 @@ public sealed class PhotoRepository
     public async Task<IReadOnlyList<PhotoAlbum>> AlbumsAsync(ContextRef ctx, CancellationToken ct = default)
     {
         using var db = _db.CreateContextConnection(ctx);
-        // The cover is the album's newest photo.
+        // The cover is the one chosen while it is still in the album, else
+        // the album's newest photo.
         var rows = await db.QueryAsync<AlbumRow>(new CommandDefinition(@"
+            WITH covers AS (
+                SELECT a.id AS album_id, a.cover_id AS chosen,
+                       coalesce(
+                           (SELECT p.id FROM photo_album_items i JOIN photos p ON p.id = i.photo_id
+                            WHERE i.album_id = a.id AND p.id = a.cover_id AND p.gone_at IS NULL),
+                           (SELECT p.id FROM photo_album_items i JOIN photos p ON p.id = i.photo_id
+                            WHERE i.album_id = a.id AND p.gone_at IS NULL ORDER BY p.taken_at DESC LIMIT 1)) AS cover_id
+                FROM photo_albums a)
             SELECT a.id, a.name, a.parent_id, a.kind, a.position, a.created_at, a.updated_at,
                    (SELECT COUNT(*) FROM photo_album_items i JOIN photos p ON p.id = i.photo_id
                     WHERE i.album_id = a.id AND p.gone_at IS NULL) AS count,
-                   (SELECT p.id FROM photo_album_items i JOIN photos p ON p.id = i.photo_id
-                    WHERE i.album_id = a.id AND p.gone_at IS NULL ORDER BY p.taken_at DESC LIMIT 1) AS cover_id
-            FROM photo_albums a ORDER BY a.position, a.name", cancellationToken: ct));
+                   c.cover_id, cp.updated_at AS cover_updated_at,
+                   CASE WHEN c.cover_id = c.chosen THEN c.chosen END AS chosen_cover
+            FROM photo_albums a JOIN covers c ON c.album_id = a.id LEFT JOIN photos cp ON cp.id = c.cover_id
+            ORDER BY a.position, a.name", cancellationToken: ct));
         return rows.Select(r => new PhotoAlbum(r.Id, r.Name, r.ParentId, r.Kind, r.Position, (int)r.Count, r.CoverId,
-            Parse(r.CreatedAt), Parse(r.UpdatedAt))).ToList();
+            Parse(r.CreatedAt), Parse(r.UpdatedAt),
+            r.CoverUpdatedAt is null ? null : Parse(r.CoverUpdatedAt).Ticks.ToString(CultureInfo.InvariantCulture),
+            r.ChosenCover is not null)).ToList();
     }
+
+    /// <summary>An album's cover: one of its photos, or null for its newest.</summary>
+    public Task SetCoverAsync(ContextRef ctx, string albumId, string? photoId, CancellationToken ct = default) =>
+        _db.WithContextTransactionAsync(ctx, (db, tx, _) =>
+        {
+            if (db.ExecuteScalar<long>("SELECT COUNT(*) FROM photo_albums WHERE id = @albumId", new { albumId }, tx) == 0)
+                throw PhotoException.AlbumNotFound();
+            if (photoId is not null && db.ExecuteScalar<long>(@"
+                    SELECT COUNT(*) FROM photo_album_items i JOIN photos p ON p.id = i.photo_id
+                    WHERE i.album_id = @albumId AND i.photo_id = @photoId AND p.gone_at IS NULL", new { albumId, photoId }, tx) == 0)
+                throw PhotoException.NotInAlbum();
+            db.Execute("UPDATE photo_albums SET cover_id = @photoId, updated_at = @now WHERE id = @albumId",
+                new { albumId, photoId, now = Now() }, tx);
+            return Task.CompletedTask;
+        }, ct);
 
     private static string CheckName(string? name)
     {

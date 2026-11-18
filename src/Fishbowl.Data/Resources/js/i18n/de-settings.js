@@ -579,6 +579,7 @@ window.sac?.i18n?.add?.("de", {
     "fb.errors.month_invalid": "Der Monat hat die Form JJJJ-MM.",
     "fb.errors.preview_not_ready": "Das Vorschaubild ist noch nicht fertig.",
     "fb.errors.album_not_found": "Dieses Album gibt es nicht mehr.",
+    "fb.errors.not_in_album": "Dieses Foto ist nicht in diesem Album.",
     "fb.errors.name_required": "Ein Name fehlt.",
     "fb.errors.name_too_long": "Der Name ist zu lang.",
     "fb.errors.role_invalid": "Die Rolle muss Leser, Mitglied, Designer oder Admin sein.",

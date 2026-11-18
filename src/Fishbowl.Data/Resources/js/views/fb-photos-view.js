@@ -82,14 +82,16 @@
                 targets: ".pv-cell[data-id]",
                 items: (cell) => this._cellItems(cell),
             });
-            this._albumMenu = sac.contextMenu(this.querySelector("#pv-albums"), {
-                targets: ".pv-row[data-album]",
-                items: (row) => this.writable ? [
-                    { id: "rename", label: this.t("album-rename", "Rename…"), icon: "pencil", onClick: () => this.renameAlbum(row.dataset.album) },
-                    "-",
-                    { id: "delete", label: this.t("album-delete", "Delete album…"), icon: "trash", danger: true, onClick: () => this.deleteAlbum(row.dataset.album) },
-                ] : null,
-            });
+            const albumItems = (el) => this.writable ? [
+                { id: "rename", label: this.t("album-rename", "Rename…"), icon: "pencil", onClick: () => this.renameAlbum(el.dataset.album) },
+                ...(this.albums.find((a) => a.id === el.dataset.album)?.coverChosen
+                    ? [{ id: "cover-reset", label: this.t("cover-reset", "Newest photo as cover"), icon: "image", onClick: () => this.setCover(el.dataset.album, null) }]
+                    : []),
+                "-",
+                { id: "delete", label: this.t("album-delete", "Delete album…"), icon: "trash", danger: true, onClick: () => this.deleteAlbum(el.dataset.album) },
+            ] : null;
+            this._albumMenu = sac.contextMenu(this.querySelector("#pv-albums"), { targets: ".pv-row[data-album]", items: albumItems });
+            this._cardMenu = sac.contextMenu(this.querySelector("#pv-cards"), { targets: ".pv-card[data-album]", items: albumItems });
             this._resize = new ResizeObserver(() => this.relayout());
             this._resize.observe(this.scroller);
             await Promise.all([this.loadAlbums(), this.reload()]);
@@ -112,6 +114,7 @@
             this._resize?.disconnect();
             this._menu?.destroy();
             this._albumMenu?.destroy();
+            this._cardMenu?.destroy();
             this._viewer?.close?.();
             if (window.fb?.toolbar) fb.toolbar.clear();
         }
@@ -150,6 +153,39 @@
                     fb-photos-view .pv-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                     fb-photos-view .pv-row-count { color: var(--text-muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
                     fb-photos-view .pv-albums-empty { color: var(--text-muted); font-size: 0.8125rem; padding: 4px 12px; }
+                    fb-photos-view .pv-cover {
+                        flex: none; width: 28px; height: 28px; border-radius: var(--radius-s); object-fit: cover;
+                        background: var(--field); display: grid; place-items: center; overflow: hidden;
+                    }
+                    fb-photos-view .pv-row .pv-cover { margin: -4px 0; }
+                    fb-photos-view .pv-head-link {
+                        flex: 1; display: flex; padding: 0; border: 0; background: none; cursor: pointer; text-align: left;
+                    }
+                    fb-photos-view .pv-head-link:hover .pv-head-title, fb-photos-view .pv-head-link.selected .pv-head-title { color: var(--text); }
+                    fb-photos-view .pv-head-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-s); }
+                    /* The albums overview: a card per album with its cover. */
+                    fb-photos-view .pv-cards {
+                        flex: 1; min-height: 0; overflow-y: auto; padding: 8px 24px 24px;
+                        display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 20px 16px; align-content: start;
+                    }
+                    fb-photos-view .pv-card {
+                        display: flex; flex-direction: column; gap: 8px; padding: 0; border: 0; background: none;
+                        color: var(--text); font: inherit; text-align: left; cursor: pointer; min-width: 0;
+                    }
+                    fb-photos-view .pv-card-cover {
+                        aspect-ratio: 1; width: 100%; border-radius: var(--radius-l); overflow: hidden; background: var(--field);
+                        display: grid; place-items: center; color: var(--text-muted); --icon-size: 32px;
+                        transition: transform 160ms ease, box-shadow 160ms ease;
+                    }
+                    fb-photos-view .pv-card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+                    fb-photos-view .pv-card:hover .pv-card-cover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+                    fb-photos-view .pv-card:focus-visible { outline: none; }
+                    fb-photos-view .pv-card:focus-visible .pv-card-cover { outline: 2px solid var(--accent); outline-offset: 2px; }
+                    fb-photos-view .pv-card-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                    fb-photos-view .pv-card-count { color: var(--text-muted); font-size: 0.8125rem; margin-top: -6px; }
+                    fb-photos-view .pv-card.new .pv-card-cover { border: 1px dashed var(--border); background: none; }
+                    @media (prefers-reduced-motion: reduce) { fb-photos-view .pv-card-cover { transition: none; } }
+                    @media (max-width: 768px) { fb-photos-view .pv-cards { padding: 8px 12px 16px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
 
                     fb-photos-view .pv-main { position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; }
                     fb-photos-view .pv-bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px 8px 24px; min-height: 56px; box-sizing: border-box; }
@@ -242,7 +278,8 @@
                             </button>
                         </nav>
                         <div class="pv-head">
-                            <span class="pv-head-title">${t("albums", "Albums")}</span>
+                            <button type="button" class="pv-head-link" id="pv-albums-link" data-view="albums"
+                                    title="${t("all-albums", "All albums")}"><span class="pv-head-title">${t("albums", "Albums")}</span></button>
                             <button type="button" class="icon-btn pv-write" id="pv-new-album" title="${t("new-album", "New album")}" aria-label="${t("new-album", "New album")}"><sac-icon name="plus"></sac-icon></button>
                         </div>
                         <div class="pv-albums fb-scroll-fade" id="pv-albums"></div>
@@ -270,7 +307,8 @@
                             </div>
                         </div>
                         <sac-progress id="pv-progress" hidden></sac-progress>
-                        <div class="pv-scrollwrap">
+                        <div class="pv-cards" id="pv-cards" hidden></div>
+                        <div class="pv-scrollwrap" id="pv-scrollwrap">
                             <div class="pv-scroller fb-scroll-fade" id="pv-scroller" tabindex="0" role="grid" aria-label="${t("grid", "Photos")}">
                                 <div class="pv-canvas" id="pv-canvas"></div>
                             </div>
@@ -299,6 +337,13 @@
                 if (row) this.show({ kind: "album", album: row.dataset.album });
             });
             this.querySelector("#pv-new-album").addEventListener("click", () => this.newAlbum());
+            this.querySelector("#pv-albums-link").addEventListener("click", () => this.show({ kind: "albums", album: null }));
+            this.querySelector("#pv-cards").addEventListener("click", (e) => {
+                const card = e.target.closest(".pv-card");
+                if (!card) return;
+                if (card.classList.contains("new")) this.newAlbum();
+                else this.show({ kind: "album", album: card.dataset.album });
+            });
             this.split.addEventListener("sac:resize", (e) => {
                 try { localStorage.setItem("fb.photos.split", e.detail.position); } catch { /* storage off */ }
             });
@@ -358,8 +403,43 @@
                 : this.albums.map((a) => `
                     <button type="button" class="pv-row${this.view.album === a.id ? " selected" : ""}" data-album="${esc(a.id)}"
                             aria-current="${this.view.album === a.id ? "page" : "false"}">
-                        <sac-icon name="fb-album"></sac-icon><span class="pv-row-name">${esc(a.name)}</span><span class="pv-row-count">${a.count}</span>
+                        ${this.coverHtml(a, "pv-cover")}<span class="pv-row-name">${esc(a.name)}</span><span class="pv-row-count">${a.count}</span>
                     </button>`).join("");
+            const link = this.querySelector("#pv-albums-link");
+            link?.classList.toggle("selected", this.view.kind === "albums");
+            link?.setAttribute("aria-current", this.view.kind === "albums" ? "page" : "false");
+            if (this.view.kind === "albums") this.paintCards();
+        }
+
+        coverHtml(album, cls) {
+            const url = this.api.albums.coverUrl(album);
+            return url
+                ? `<img class="${cls}" alt="" loading="lazy" decoding="async" draggable="false" src="${esc(url)}">`
+                : `<span class="${cls}"><sac-icon name="fb-album"></sac-icon></span>`;
+        }
+
+        /** The albums overview: a card per album, its cover, name and size. */
+        paintCards() {
+            const cards = this.querySelector("#pv-cards");
+            if (!cards) return;
+            const n = (c) => c === 1 ? this.t("count-1", "1 item") : this.t("count", "{n} items", { n: fb.format.num(c) });
+            const cover = (a) => {
+                const url = this.api.albums.coverUrl(a);
+                return `<span class="pv-card-cover">${url
+                    ? `<img alt="" loading="lazy" decoding="async" draggable="false" src="${esc(url)}">`
+                    : `<sac-icon name="fb-album"></sac-icon>`}</span>`;
+            };
+            cards.innerHTML = this.albums.map((a) => `
+                <button type="button" class="pv-card" data-album="${esc(a.id)}">
+                    ${cover(a)}
+                    <span class="pv-card-name">${esc(a.name)}</span>
+                    <span class="pv-card-count">${esc(n(a.count))}</span>
+                </button>`).join("")
+                + (this.writable ? `
+                <button type="button" class="pv-card new">
+                    <span class="pv-card-cover"><sac-icon name="plus"></sac-icon></span>
+                    <span class="pv-card-name">${esc(this.t("new-album", "New album"))}</span>
+                </button>` : "");
         }
 
         paintAlbumMenu() {
@@ -384,6 +464,7 @@
 
         currentTitle() {
             if (this.view.kind === "favorites") return this.t("favorites", "Favourites");
+            if (this.view.kind === "albums") return this.t("albums-title", "Albums");
             if (this.view.kind === "album") return this.albums.find((a) => a.id === this.view.album)?.name || this.t("album", "Album");
             return this.t("library", "Library");
         }
@@ -393,8 +474,17 @@
             this.clearMarks(false);
             this.cursor = -1;
             this.scroller.scrollTop = 0;
+            const overview = view.kind === "albums";
+            this.querySelector("#pv-cards").hidden = !overview;
+            this.querySelector("#pv-scrollwrap").hidden = overview;
             this.paintSections();
             if (this.split?.collapsed) this.split.show = "end";
+            if (overview) {
+                this.querySelector("#pv-empty").hidden = true;
+                this.paintBar();
+                this.querySelector("#pv-cards .pv-card")?.focus({ preventScroll: true });
+                return;
+            }
             await this.reload();
             this.scroller.focus({ preventScroll: true });
         }
@@ -761,8 +851,13 @@
             const title = this.querySelector("#pv-title");
             if (!title) return;
             title.textContent = this.currentTitle();
-            const n = this.total;
-            const sub = [n === 1 ? this.t("count-1", "1 item") : this.t("count", "{n} items", { n: fb.format.num(n) })];
+            const overview = this.view.kind === "albums";
+            this.querySelector("#pv-zoom-in").hidden = this.querySelector("#pv-zoom-out").hidden = overview;
+            this.querySelector("#pv-add").hidden = overview;
+            const n = overview ? this.albums.length : this.total;
+            const sub = overview
+                ? [n === 1 ? this.t("albums-1", "1 album") : this.t("albums-n", "{n} albums", { n: fb.format.num(n) })]
+                : [n === 1 ? this.t("count-1", "1 item") : this.t("count", "{n} items", { n: fb.format.num(n) })];
             if (this._previewsToMake > 0) sub.push(this.t("previews", "making previews… {n} to go", { n: fb.format.num(this._previewsToMake) }));
             this.querySelector("#pv-sub").textContent = sub.join(" · ");
             const marking = this.marks.size > 0;
@@ -876,8 +971,10 @@
             for (const a of this.albums.filter((x) => x.id !== this.view.album).slice(0, 12))
                 items.push({ id: `album:${a.id}`, label: this.t("add-to", "Add to “{name}”", { name: a.name }), icon: "fb-album", onClick: () => this.addToAlbum(a.id, ids) });
             items.push({ id: "new-album", label: this.t("add-to-new", "Add to a new album…"), icon: "plus", onClick: () => this.addToNewAlbum(ids) });
-            if (this.view.kind === "album")
+            if (this.view.kind === "album") {
                 items.push({ id: "unalbum", label: this.t("remove-from-album", "Remove from this album"), icon: "close", onClick: () => this.removeFromAlbum(ids) });
+                if (!several) items.push({ id: "cover", label: this.t("cover-set", "Use as album cover"), icon: "image", onClick: () => this.setCover(this.view.album, p.id) });
+            }
             items.push("-");
             items.push({
                 id: "delete", label: several ? this.t("delete-n", "Delete {n}…", { n: ids.length }) : this.t("delete-one", "Delete…"),
@@ -1064,6 +1161,14 @@
             catch (err) { sac.toast(fb.errors.text(err, this.t("err-album", "Couldn't change the album.")), { kind: "error" }); return; }
             this.clearMarks(false);
             await Promise.all([this.reload(), this.loadAlbums()]);
+        }
+
+        async setCover(albumId, photoId) {
+            try {
+                await this.api.albums.cover(albumId, photoId);
+                await this.loadAlbums();
+                sac.toast?.(photoId ? this.t("cover-done", "That's the album's cover now.") : this.t("cover-reset-done", "The newest photo is the cover again."));
+            } catch (err) { sac.toast?.(fb.errors.text(err, this.t("failed", "That didn't work.")), { kind: "error" }); }
         }
 
         async renameAlbum(id) {

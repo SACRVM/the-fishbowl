@@ -183,6 +183,7 @@
         "month_invalid": "A month is YYYY-MM.",
         "preview_not_ready": "This photo's preview isn't made yet.",
         "album_not_found": "That album isn't there any more.",
+        "not_in_album": "That photo isn't in this album.",
         "name_required": "A name is missing.",
         "name_too_long": "That name is too long.",
         // Desktop apps

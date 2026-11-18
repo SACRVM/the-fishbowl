@@ -91,7 +91,9 @@ public sealed record PhotoAlbum(
     int Count,
     string? CoverId,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string? CoverVersion = null,
+    bool CoverChosen = false);
 
 /// <summary>Which photos a list shows: the library, the favourites, or one album.</summary>
 public sealed record PhotoFilter(bool Favorites = false, string? AlbumId = null)
@@ -108,4 +110,5 @@ public sealed class PhotoException(int status, string code, string message) : Ex
     public static PhotoException AlbumNotFound() => new(404, "album_not_found", "There is no such album.");
     public static PhotoException NameRequired() => new(400, "name_required", "An album needs a name.");
     public static PhotoException NameTooLong() => new(400, "name_too_long", "An album's name is at most 200 characters.");
+    public static PhotoException NotInAlbum() => new(400, "not_in_album", "That photo isn't in this album.");
 }

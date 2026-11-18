@@ -866,4 +866,13 @@ window.sac?.i18n?.add?.("de", {
     "fb.photos.length": "Länge",
     "fb.photos.place": "Ort",
     "fb.photos.files": "Dateien",
+    "fb.photos.all-albums": "Alle Alben",
+    "fb.photos.albums-title": "Alben",
+    "fb.photos.albums-1": "1 Album",
+    "fb.photos.albums-n": "{n} Alben",
+    "fb.photos.cover-set": "Als Titelbild des Albums verwenden",
+    "fb.photos.cover-reset": "Neuestes Foto als Titelbild",
+    "fb.photos.cover-done": "Das ist jetzt das Titelbild des Albums.",
+    "fb.photos.cover-reset-done": "Das neueste Foto ist wieder das Titelbild.",
+    "fb.photos.failed": "Das hat nicht geklappt.",
 });
