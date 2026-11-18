@@ -11,7 +11,9 @@ using Fishbowl.Data.Photos;
 using Fishbowl.Media;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Fishbowl.Api.Endpoints;
@@ -24,6 +26,7 @@ namespace Fishbowl.Api.Endpoints;
 //          q: every word a year, a month (en/de), a place or country, a camera, a file name or a title;
 //          around=MM-DD (± days 0–15) and before=<year>: that day in earlier years
 //   GET    …/places                          the towns there are photos of (GeoNames, shipped), with counts and covers
+//   POST   …/zip { ids } → { url }            a ten-minute link: GET …/zip/{token} streams the originals as one ZIP
 //   GET    …/duplicates                      groups of the same picture; POST …/duplicates/resolve { keep, remove },
 //          POST …/duplicates/ignore { ids }   writers
 //   GET    …/{id}                            a photo with its parts and albums
@@ -118,6 +121,11 @@ public static class PhotosApi
     public sealed record AlbumBody(string? Name);
     public sealed record CoverBody(string? PhotoId);
     public sealed record ResolveBody(string? Keep, string[]? Remove);
+
+    // What a ZIP link stands for: whose, which workspace, which photos — for
+    // a few minutes, in memory.
+    private sealed record ZipTicket(string UserId, ContextRef Ctx, string[] Ids);
+    private static readonly TimeSpan ZipTicketLife = TimeSpan.FromMinutes(10);
 
     private static string[] Ids(string[]? ids) => (ids ?? []).Where(i => !string.IsNullOrWhiteSpace(i)).ToArray();
 
@@ -234,6 +242,59 @@ public static class PhotosApi
         g.MapPost("/albums/{id}/items/remove", (string id, IdsBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
             Results.Ok(new { removed = await photos.RemoveFromAlbumAsync(t.Ctx, id, Ids(body.Ids), ct) })))
             .WithName($"Remove{tag}PhotosFromAlbum").WithSummary("Takes photos out of an album (they stay in the library).");
+
+        // Several photos as one ZIP: POST the ids, then the link it answers
+        // downloads like any file (streamed, never built in memory). The
+        // originals, each under its own name ("name (2).jpg" for a second).
+        g.MapPost("/zip", (IdsBody body, HttpContext http) => Run(http, space, write: false, (t, photos, ct) =>
+        {
+            var ids = Ids(body.Ids).Distinct().Take(PhotoRepository.MaxIdsPerCall).ToArray();
+            if (ids.Length == 0) return Task.FromResult(ApiErrors.BadRequest("ids_required", "Name the photos."));
+            var token = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+            http.RequestServices.GetRequiredService<IMemoryCache>().Set("photos-zip:" + token, new ZipTicket(t.UserId, t.Ctx, ids), ZipTicketLife);
+            return Task.FromResult(Results.Ok(new { url = $"{http.Request.PathBase}{http.Request.Path}/{token}", count = ids.Length }));
+        })).WithName($"Zip{tag}Photos").WithSummary("A link (for ten minutes) that downloads these photos' originals as one ZIP.");
+
+        g.MapGet("/zip/{token}", (string token, HttpContext http) => Run(http, space, write: false, async (t, photos, ct) =>
+        {
+            var cache = http.RequestServices.GetRequiredService<IMemoryCache>();
+            if (!cache.TryGetValue("photos-zip:" + token, out ZipTicket? ticket) || ticket is null
+                || ticket.UserId != t.UserId || ticket.Ctx != t.Ctx)
+                return ApiErrors.NotFound("zip_expired", "This download link has expired — choose the photos again.");
+            var files = http.RequestServices.GetRequiredService<IFileService>();
+            var entries = new List<(string Path, string Name)>();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in ticket.Ids)
+            {
+                var d = await photos.GetAsync(t.Ctx, id, ct);
+                var original = d?.Parts.FirstOrDefault(p => p.Role == PhotoRoles.Original) ?? d?.Parts.FirstOrDefault();
+                if (original is null) continue;
+                var name = original.Path[(original.Path.LastIndexOf('/') + 1)..];
+                var stem = Path.GetFileNameWithoutExtension(name);
+                var ext = Path.GetExtension(name);
+                for (var n = 2; !names.Add(name); n++) name = $"{stem} ({n}){ext}";
+                entries.Add((original.Path, name));
+            }
+            if (http.Features.Get<IHttpBodyControlFeature>() is { } body) body.AllowSynchronousIO = true;
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Stream(async stream =>
+            {
+                using var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true);
+                foreach (var (path, name) in entries)
+                {
+                    FileReadHandle handle;
+                    try { handle = await files.OpenReadAsync(t.Ctx, path, ct); }
+                    catch (FileStoreException) { continue; }   // gone meanwhile
+                    await using (handle.Stream)
+                    {
+                        var entry = zip.CreateEntry(name, Fishbowl.Data.Files.ZipExport.LevelFor(name));
+                        if (handle.Entry.Mtime is { } mtime) entry.LastWriteTime = mtime < new DateTime(1980, 1, 2) ? new DateTime(1980, 1, 2) : mtime;
+                        await using var target = entry.Open();
+                        await handle.Stream.CopyToAsync(target, ct);
+                    }
+                }
+            }, "application/zip", $"Photos-{DateTime.UtcNow:yyyyMMdd-HHmm}.zip");
+        })).WithName($"Download{tag}PhotosZip").WithSummary("The ZIP a /zip link stands for.");
 
         g.MapGet("/duplicates", (HttpContext http, CancellationToken _) => Run(http, space, write: false, async (t, photos, ct) =>
             Results.Ok(new

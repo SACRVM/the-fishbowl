@@ -343,6 +343,8 @@
                             </div>
                             <div class="pv-marktools" id="pv-marktools" hidden>
                                 <span class="pv-marked-count" id="pv-marked-count"></span>
+                                <button type="button" class="icon-btn tool" id="pv-mark-show" title="${t("slideshow", "Slideshow")}" aria-label="${t("slideshow", "Slideshow")}"><sac-icon name="play"></sac-icon></button>
+                                <button type="button" class="icon-btn tool" id="pv-mark-download" title="${t("download-zip", "Download as ZIP")}" aria-label="${t("download-zip", "Download as ZIP")}"><sac-icon name="download"></sac-icon></button>
                                 <button type="button" class="icon-btn tool pv-write" id="pv-mark-fav" title="${t("favorite", "Favourite")}" aria-label="${t("favorite", "Favourite")}"><sac-icon name="fb-heart"></sac-icon></button>
                                 <sac-menu id="pv-mark-album" class="pv-write">
                                     <button slot="trigger" type="button" class="icon-btn tool" title="${t("add-to-album", "Add to album")}" aria-label="${t("add-to-album", "Add to album")}"><sac-icon name="fb-album"></sac-icon></button>
@@ -354,6 +356,7 @@
                             <div class="pv-tools" id="pv-tools">
                                 <button type="button" class="icon-btn tool" id="pv-zoom-out" title="${t("zoom-out", "Smaller")}" aria-label="${t("zoom-out", "Smaller")}"><sac-icon name="zoom-out"></sac-icon></button>
                                 <button type="button" class="icon-btn tool" id="pv-zoom-in" title="${t("zoom-in", "Larger")}" aria-label="${t("zoom-in", "Larger")}"><sac-icon name="zoom-in"></sac-icon></button>
+                                <button type="button" class="icon-btn tool" id="pv-show" title="${t("slideshow", "Slideshow")}" aria-label="${t("slideshow", "Slideshow")}"><sac-icon name="play"></sac-icon></button>
                                 <button type="button" class="icon-btn tool pv-write" id="pv-add" title="${t("add", "Add photos")}" aria-label="${t("add", "Add photos")}"><sac-icon name="plus"></sac-icon></button>
                                 <button type="button" class="btn pv-write" id="pv-dupes-all" hidden><sac-icon name="check"></sac-icon> ${t("dupes-all", "Keep the best of each…")}</button>
                             </div>
@@ -432,6 +435,9 @@
             this.querySelector("#pv-drop").addEventListener("sac:files", (e) => this.upload(e.detail?.files || e.detail || []));
 
             this.querySelector("#pv-mark-fav").addEventListener("click", () => this.favoriteMarked());
+            this.querySelector("#pv-show").addEventListener("click", () => this.slideshow(Math.max(0, this.cursor)));
+            this.querySelector("#pv-mark-show").addEventListener("click", () => this.slideshow(0, [...this.marks]));
+            this.querySelector("#pv-mark-download").addEventListener("click", () => this.downloadZip([...this.marks]));
             this.querySelector("#pv-mark-delete").addEventListener("click", () => this.trash([...this.marks]));
             this.querySelector("#pv-mark-clear").addEventListener("click", () => this.clearMarks());
             this.querySelector("#pv-mark-unalbum").addEventListener("click", () => this.removeFromAlbum([...this.marks]));
@@ -483,6 +489,144 @@
             if (dupesCount) dupesCount.textContent = this.dupes?.length ? String(this.dupes.length) : "";
             const placesCount = this.querySelector("#pv-count-places");
             if (placesCount) placesCount.textContent = this.places?.length ? String(this.places.length) : "";
+        }
+
+        // ───────────────────────────── download, slideshow ─────────────────────────────
+
+        /** The originals of `ids` as one ZIP, through a short-lived link. */
+        async downloadZip(ids) {
+            if (!ids.length) return;
+            try {
+                const { url } = await this.api.zip(ids);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                sac.toast?.(ids.length === 1 ? this.t("zip-1", "Downloading 1 photo…") : this.t("zip-n", "Downloading {n} photos as a ZIP…", { n: ids.length }));
+            } catch (err) { sac.toast?.(fb.errors.text(err, this.t("failed", "That didn't work.")), { kind: "error" }); }
+        }
+
+        /**
+         * The photos full screen, one after another: the view's from `start`,
+         * or the marked ones. Videos are passed over (a Live Photo shows its
+         * still). ←/→ walk, Space pauses, Escape (or ×) ends; the controls
+         * show while the mouse moves. Without motion wanted, no crossfade.
+         */
+        async slideshow(start = 0, ids = null) {
+            const marked = ids ? ids.map((id) => this.photoById(id)).filter(Boolean) : null;
+            const total = marked ? marked.length : this.total;
+            if (!total) return;
+            const at = async (k) => (marked ? marked[k] : this.at(k) ?? await this.fetchAt(k));
+            const STEP = 5000;
+            if (!document.getElementById("fb-photos-show-css")) {
+                const style = document.createElement("style");
+                style.id = "fb-photos-show-css";
+                style.textContent = `
+                    .pv-show { position: fixed; inset: 0; z-index: 2000; background: black; outline: none; cursor: none; }
+                    .pv-show.awake { cursor: default; }
+                    .pv-show img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 900ms ease; }
+                    .pv-show img.on { opacity: 1; }
+                    .pv-show-caption {
+                        position: absolute; left: 24px; bottom: 22px; color: white; font-size: 0.9rem; opacity: 0.8;
+                        text-shadow: 0 1px 3px rgba(0,0,0,.7); pointer-events: none;
+                    }
+                    .pv-show-bar {
+                        position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 6px;
+                        padding: 6px; border-radius: var(--radius-l); background: color-mix(in srgb, var(--panel) 80%, transparent);
+                        opacity: 0; transition: opacity 200ms ease; pointer-events: none;
+                    }
+                    .pv-show.awake .pv-show-bar { opacity: 1; pointer-events: auto; }
+                    @media (prefers-reduced-motion: reduce) { .pv-show img, .pv-show-bar { transition: none; } }`;
+                document.head.appendChild(style);
+            }
+            const show = document.createElement("div");
+            show.className = "pv-show";
+            show.tabIndex = -1;
+            show.setAttribute("role", "dialog");
+            show.setAttribute("aria-label", this.t("slideshow", "Slideshow"));
+            show.innerHTML = `<img alt=""><img alt=""><div class="pv-show-caption"></div>
+                <div class="pv-show-bar">
+                    <button type="button" class="icon-btn tool" data-act="prev" aria-label="${esc(this.t("previous", "Previous"))}"><sac-icon name="chevron-left"></sac-icon></button>
+                    <button type="button" class="icon-btn tool" data-act="pause" aria-label="${esc(this.t("pause", "Pause"))}"><sac-icon name="pause"></sac-icon></button>
+                    <button type="button" class="icon-btn tool" data-act="next" aria-label="${esc(this.t("next", "Next"))}"><sac-icon name="chevron-right"></sac-icon></button>
+                    <button type="button" class="icon-btn tool" data-act="close" aria-label="${esc(this.t("end-slideshow", "End the slideshow"))}"><sac-icon name="close"></sac-icon></button>
+                </div>`;
+            document.body.appendChild(show);
+            const [imgA, imgB] = show.querySelectorAll("img");
+            const caption = show.querySelector(".pv-show-caption");
+            const pauseBtn = show.querySelector('[data-act="pause"]');
+            let k = clamp(start, 0, total - 1), front = imgA, paused = false, timer = 0, sleepTimer = 0, done = false;
+
+            const seek = async (from, dir) => {
+                for (let n = 0, i = from; n < total; n++, i = (i + dir + total) % total) {
+                    const p = await at(i);
+                    if (p && p.kind !== "video" && p.preview) return { i, p };
+                }
+                return null;
+            };
+            const paint = async (dir = 1) => {
+                const found = await seek(k, dir);
+                if (!found || done) return;
+                k = found.i;
+                const url = this.api.previewUrl(found.p, "l");
+                const back = front === imgA ? imgB : imgA;
+                await new Promise((r) => { back.onload = back.onerror = r; back.src = url; });
+                if (done) return;
+                back.classList.add("on");
+                front.classList.remove("on");
+                front = back;
+                caption.textContent = fb.format.dateTime(wallClock(found.p));
+                const nxt = await at((k + 1) % total);   // the next one ahead
+                if (nxt?.preview && nxt.kind !== "video") new Image().src = this.api.previewUrl(nxt, "l");
+                schedule();
+            };
+            const schedule = () => { clearTimeout(timer); if (!paused) timer = setTimeout(() => { k = (k + 1) % total; paint(1); }, STEP); };
+            const wake = () => {
+                show.classList.add("awake");
+                clearTimeout(sleepTimer);
+                sleepTimer = setTimeout(() => show.classList.remove("awake"), 2500);
+            };
+            const setPaused = (p) => {
+                paused = p;
+                pauseBtn.querySelector("sac-icon").setAttribute("name", paused ? "play" : "pause");
+                pauseBtn.setAttribute("aria-label", paused ? this.t("play", "Play") : this.t("pause", "Pause"));
+                if (paused) clearTimeout(timer); else schedule();
+            };
+            const end = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                clearTimeout(sleepTimer);
+                document.removeEventListener("fullscreenchange", onFull);
+                if (document.fullscreenElement === show) document.exitFullscreen?.().catch(() => {});
+                show.remove();
+                this.scroller?.focus({ preventScroll: true });
+            };
+            show.addEventListener("click", (e) => {
+                const act = e.target.closest("[data-act]")?.dataset.act;
+                if (act === "close") end();
+                else if (act === "pause") setPaused(!paused);
+                else if (act === "next") { k = (k + 1) % total; paint(1); }
+                else if (act === "prev") { k = (k - 1 + total) % total; paint(-1); }
+                wake();
+            });
+            show.addEventListener("mousemove", wake);
+            show.addEventListener("keydown", (e) => {
+                if (e.key === "Escape") { e.preventDefault(); end(); }
+                else if (e.key === " ") { e.preventDefault(); setPaused(!paused); wake(); }
+                else if (e.key === "ArrowRight") { e.preventDefault(); k = (k + 1) % total; paint(1); }
+                else if (e.key === "ArrowLeft") { e.preventDefault(); k = (k - 1 + total) % total; paint(-1); }
+            });
+            // Leaving full screen (the browser's own Escape) ends it too.
+            const onFull = () => { if (!document.fullscreenElement && !done && show.dataset.full) end(); };
+            document.addEventListener("fullscreenchange", onFull);
+            try { await show.requestFullscreen?.(); show.dataset.full = "1"; } catch { /* a window will do */ }
+            show.focus();
+            wake();
+            paint(1);
+            return show;
         }
 
         // ───────────────────────────── duplicates ─────────────────────────────
@@ -1103,6 +1247,7 @@
             const overview = this.view.kind === "albums" || this.view.kind === "places" || dupes;
             this.querySelector("#pv-zoom-in").hidden = this.querySelector("#pv-zoom-out").hidden = overview;
             this.querySelector("#pv-add").hidden = overview;
+            this.querySelector("#pv-show").hidden = overview || this.total === 0;
             this.querySelector("#pv-dupes-all").hidden = !dupes || !(this.dupes?.length > 1);
             if (dupes) {
                 const groups = this.dupes?.length ?? 0;
@@ -1218,7 +1363,13 @@
             if (!p) return null;
             const several = this.marks.size > 1 && this.marks.has(p.id);
             const ids = several ? [...this.marks] : [p.id];
-            const items = [{ id: "open", label: this.t("open", "Open"), icon: "eye", onClick: () => this.openViewer(index) }];
+            const items = [
+                { id: "open", label: this.t("open", "Open"), icon: "eye", onClick: () => this.openViewer(index) },
+                { id: "show", label: several ? this.t("slideshow-marked", "Slideshow of these") : this.t("slideshow-here", "Slideshow from here"), icon: "play",
+                  onClick: () => (several ? this.slideshow(0, ids) : this.slideshow(index)) },
+                { id: "zip", label: several ? this.t("download-n", "Download {n} as ZIP", { n: ids.length }) : this.t("download", "Download"), icon: "download",
+                  onClick: () => this.downloadZip(ids) },
+            ];
             if (!this.writable) return items;
             items.push({
                 id: "select", label: this.marks.has(p.id) ? this.t("unselect", "Deselect") : this.t("select", "Select"), icon: "check",

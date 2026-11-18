@@ -630,6 +630,8 @@
             status: () => request(`${b()}/status`),
             // The towns there are photos of: [{ id, name, nameDe, country, count, coverId, coverVersion }].
             places: () => request(`${b()}/places`),
+            // Several photos' originals as one ZIP: a ten-minute link to download.
+            zip:    (ids) => request(`${b()}/zip`, json("POST", { ids })),
             // Groups of the same picture: [{ exact, keep, photos: [...] }].
             duplicates: {
                 list:    () => request(`${b()}/duplicates`),

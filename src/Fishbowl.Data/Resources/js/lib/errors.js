@@ -185,6 +185,8 @@
         "album_not_found": "That album isn't there any more.",
         "not_in_album": "That photo isn't in this album.",
         "keep_required": "Name the photo to keep.",
+        "ids_required": "Choose some photos first.",
+        "zip_expired": "This download link has expired — choose the photos again.",
         "name_required": "A name is missing.",
         "name_too_long": "That name is too long.",
         // Desktop apps

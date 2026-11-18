@@ -581,6 +581,8 @@ window.sac?.i18n?.add?.("de", {
     "fb.errors.album_not_found": "Dieses Album gibt es nicht mehr.",
     "fb.errors.not_in_album": "Dieses Foto ist nicht in diesem Album.",
     "fb.errors.keep_required": "Gib das Foto an, das bleiben soll.",
+    "fb.errors.ids_required": "Wähle zuerst Fotos aus.",
+    "fb.errors.zip_expired": "Dieser Download-Link ist abgelaufen – wähle die Fotos noch einmal aus.",
     "fb.errors.name_required": "Ein Name fehlt.",
     "fb.errors.name_too_long": "Der Name ist zu lang.",
     "fb.errors.role_invalid": "Die Rolle muss Leser, Mitglied, Designer oder Admin sein.",
