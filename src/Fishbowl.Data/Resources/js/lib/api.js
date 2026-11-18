@@ -630,6 +630,12 @@
             status: () => request(`${b()}/status`),
             // The towns there are photos of: [{ id, name, nameDe, country, count, coverId, coverVersion }].
             places: () => request(`${b()}/places`),
+            // Groups of the same picture: [{ exact, keep, photos: [...] }].
+            duplicates: {
+                list:    () => request(`${b()}/duplicates`),
+                resolve: (keep, remove) => request(`${b()}/duplicates/resolve`, json("POST", { keep, remove })),
+                ignore:  (ids) => request(`${b()}/duplicates/ignore`, json("POST", { ids })),
+            },
             albums: {
                 list:   () => request(`${b()}/albums`),
                 create: (name) => request(`${b()}/albums`, json("POST", { name })),

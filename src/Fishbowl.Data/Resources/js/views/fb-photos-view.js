@@ -103,6 +103,7 @@
             this._resize = new ResizeObserver(() => this.relayout());
             this._resize.observe(this.scroller);
             await Promise.all([this.loadAlbums(), this.loadPlaces(), this.reload()]);
+            this.loadDupes();
             if (!this.isConnected) return;
             this.paintToolbar();
             this._statusTimer = setInterval(() => this.checkStatus(), 10000);
@@ -197,6 +198,32 @@
                     fb-photos-view .pv-card.new .pv-card-cover { border: 1px dashed var(--border); background: none; }
                     @media (prefers-reduced-motion: reduce) { fb-photos-view .pv-card-cover { transition: none; } }
                     @media (max-width: 768px) { fb-photos-view .pv-cards { padding: 8px 12px 16px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
+                    /* Duplicates: a group a section, its photos side by side,
+                       the one kept marked; the group's actions under it. */
+                    fb-photos-view .pv-dupes { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 24px 24px; display: grid; gap: 28px; align-content: start; }
+                    fb-photos-view .pv-dupe-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+                    fb-photos-view .pv-dupe-head strong { font-size: 0.95rem; }
+                    fb-photos-view .pv-dupe-head span { color: var(--text-muted); font-size: 0.8125rem; }
+                    fb-photos-view .pv-dupe-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+                    fb-photos-view .pv-twin {
+                        position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px; text-align: left;
+                        border: 1px solid var(--border); border-radius: var(--radius-l); background: none; color: var(--text); font: inherit; cursor: pointer;
+                    }
+                    fb-photos-view .pv-twin:hover { background: var(--hover); }
+                    fb-photos-view .pv-twin.keep { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+                    fb-photos-view .pv-twin:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+                    fb-photos-view .pv-twin-pic { aspect-ratio: 4 / 3; border-radius: var(--radius-m); overflow: hidden; background: var(--field); display: grid; place-items: center; }
+                    fb-photos-view .pv-twin-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+                    fb-photos-view .pv-twin-meta { font-size: 0.8125rem; display: grid; gap: 2px; min-width: 0; }
+                    fb-photos-view .pv-twin-meta .path { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                    fb-photos-view .pv-twin-keep {
+                        position: absolute; top: 12px; left: 12px; display: none; align-items: center; gap: 4px;
+                        padding: 2px 8px 2px 4px; border-radius: var(--radius-m); background: var(--accent); color: #fff;
+                        font-size: 0.75rem; font-weight: 600; --icon-size: 13px;
+                    }
+                    fb-photos-view .pv-twin.keep .pv-twin-keep { display: inline-flex; }
+                    fb-photos-view .pv-dupe-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+                    @media (max-width: 768px) { fb-photos-view .pv-dupes { padding: 4px 12px 16px; } fb-photos-view .pv-dupe-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
                     fb-photos-view .pv-main { position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; }
                     fb-photos-view .pv-bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px 8px 24px; min-height: 56px; box-sizing: border-box; }
@@ -294,6 +321,9 @@
                             <button type="button" class="pv-row" data-view="onthisday">
                                 <sac-icon name="clock"></sac-icon><span class="pv-row-name">${t("on-this-day", "On this day")}</span>
                             </button>
+                            <button type="button" class="pv-row" data-view="duplicates">
+                                <sac-icon name="copy"></sac-icon><span class="pv-row-name">${t("duplicates", "Duplicates")}</span><span class="pv-row-count" id="pv-count-dupes"></span>
+                            </button>
                             <button type="button" class="pv-row" data-view="places">
                                 <sac-icon name="globe"></sac-icon><span class="pv-row-name">${t("places", "Places")}</span><span class="pv-row-count" id="pv-count-places"></span>
                             </button>
@@ -325,10 +355,12 @@
                                 <button type="button" class="icon-btn tool" id="pv-zoom-out" title="${t("zoom-out", "Smaller")}" aria-label="${t("zoom-out", "Smaller")}"><sac-icon name="zoom-out"></sac-icon></button>
                                 <button type="button" class="icon-btn tool" id="pv-zoom-in" title="${t("zoom-in", "Larger")}" aria-label="${t("zoom-in", "Larger")}"><sac-icon name="zoom-in"></sac-icon></button>
                                 <button type="button" class="icon-btn tool pv-write" id="pv-add" title="${t("add", "Add photos")}" aria-label="${t("add", "Add photos")}"><sac-icon name="plus"></sac-icon></button>
+                                <button type="button" class="btn pv-write" id="pv-dupes-all" hidden><sac-icon name="check"></sac-icon> ${t("dupes-all", "Keep the best of each…")}</button>
                             </div>
                         </div>
                         <sac-progress id="pv-progress" hidden></sac-progress>
                         <div class="pv-cards" id="pv-cards" hidden></div>
+                        <div class="pv-dupes" id="pv-dupes" hidden></div>
                         <div class="pv-scrollwrap" id="pv-scrollwrap">
                             <div class="pv-scroller fb-scroll-fade" id="pv-scroller" tabindex="0" role="grid" aria-label="${t("grid", "Photos")}">
                                 <div class="pv-canvas" id="pv-canvas"></div>
@@ -358,6 +390,8 @@
                 if (row) this.show({ kind: "album", album: row.dataset.album });
             });
             this.querySelector("#pv-new-album").addEventListener("click", () => this.newAlbum());
+            this.querySelector("#pv-dupes").addEventListener("click", (e) => this.onDupeClick(e));
+            this.querySelector("#pv-dupes-all").addEventListener("click", () => this.resolveAllDupes());
             // The search narrows as you type; empty, the library again.
             const search = this.querySelector("#pv-search");
             search.addEventListener("input", () => {
@@ -445,8 +479,120 @@
             link?.classList.toggle("selected", this.view.kind === "albums");
             link?.setAttribute("aria-current", this.view.kind === "albums" ? "page" : "false");
             if (this.view.kind === "albums" || this.view.kind === "places") this.paintCards();
+            const dupesCount = this.querySelector("#pv-count-dupes");
+            if (dupesCount) dupesCount.textContent = this.dupes?.length ? String(this.dupes.length) : "";
             const placesCount = this.querySelector("#pv-count-places");
             if (placesCount) placesCount.textContent = this.places?.length ? String(this.places.length) : "";
+        }
+
+        // ───────────────────────────── duplicates ─────────────────────────────
+
+        async loadDupes() {
+            try { this.dupes = (await this.api.duplicates.list()).groups || []; }
+            catch (err) { console.error("[fb-photos-view] duplicates failed:", err); this.dupes = []; }
+            // The one to keep: the server's choice until the person picks another.
+            this._keep = new Map((this.dupes || []).map((g, i) => [i, this._keep?.get(i) ?? g.keep]));
+            this.paintSections();
+            if (this.view.kind === "duplicates") { this.paintDupes(); this.paintBar(); }
+        }
+
+        paintDupes() {
+            const box = this.querySelector("#pv-dupes");
+            if (!box) return;
+            const groups = this.dupes || [];
+            if (!groups.length) {
+                box.innerHTML = `<div class="empty-state"><sac-icon name="copy"></sac-icon><h3>${esc(this.t("dupes-none", "No duplicates found"))}</h3>
+                    <p>${esc(this.t("dupes-none-hint", "Copies of a file and pictures that look the same show here."))}</p></div>`;
+                return;
+            }
+            const size = (p) => [p.width && p.height ? `${p.width} × ${p.height}` : "", p.size ? fb.format.bytes(p.size) : ""].filter(Boolean).join(" · ");
+            box.innerHTML = groups.map((g, i) => {
+                const keep = this._keep.get(i);
+                const when = wallClock(g.photos[0]);
+                return `<section class="pv-dupe" data-group="${i}">
+                    <div class="pv-dupe-head">
+                        <strong>${esc(g.exact ? this.t("dupes-exact", "The same file") : this.t("dupes-same", "The same picture"))}</strong>
+                        <span>${esc(fb.format.dateTime(when))} · ${esc(g.photos.length === 2 ? this.t("dupes-two", "2 copies") : this.t("dupes-copies", "{n} copies", { n: g.photos.length }))}</span>
+                    </div>
+                    <div class="pv-dupe-row">${g.photos.map((p) => `
+                        <button type="button" class="pv-twin${p.id === keep ? " keep" : ""}" data-id="${esc(p.id)}"
+                                aria-pressed="${p.id === keep}" title="${esc(this.t("dupes-pick", "Keep this one"))}">
+                            <span class="pv-twin-pic">${p.preview ? `<img alt="" loading="lazy" decoding="async" draggable="false" src="${esc(this.api.previewUrl(p, "s"))}">` : `<sac-icon name="image"></sac-icon>`}</span>
+                            <span class="pv-twin-keep"><sac-icon name="check"></sac-icon>${esc(this.t("dupes-keep", "Keep"))}</span>
+                            <span class="pv-twin-meta">
+                                <span>${esc(size(p))}</span>
+                                <span class="path" title="${esc(p.path)}">${esc(p.path.replace(/^Photos\//, ""))}</span>
+                                ${p.favorite || p.albums ? `<span>${p.favorite ? "♥ " : ""}${p.albums ? esc(p.albums === 1 ? this.t("dupes-album-1", "in 1 album") : this.t("dupes-albums", "in {n} albums", { n: p.albums })) : ""}</span>` : ""}
+                            </span>
+                        </button>`).join("")}
+                    </div>
+                    ${this.writable ? `<div class="pv-dupe-actions">
+                        <button type="button" class="btn primary" data-act="keep">${esc(this.t("dupes-keep-marked", "Keep the marked one, delete the others"))}</button>
+                        <button type="button" class="btn" data-act="ignore">${esc(this.t("dupes-ignore", "Not duplicates"))}</button>
+                    </div>` : ""}
+                </section>`;
+            }).join("");
+        }
+
+        async onDupeClick(e) {
+            const section = e.target.closest(".pv-dupe");
+            if (!section) return;
+            const i = Number(section.dataset.group);
+            const g = this.dupes?.[i];
+            if (!g) return;
+            const twin = e.target.closest(".pv-twin");
+            if (twin && this.writable) {
+                this._keep.set(i, twin.dataset.id);
+                for (const b of section.querySelectorAll(".pv-twin")) {
+                    const on = b.dataset.id === twin.dataset.id;
+                    b.classList.toggle("keep", on);
+                    b.setAttribute("aria-pressed", String(on));
+                }
+                return;
+            }
+            const act = e.target.closest("[data-act]")?.dataset.act;
+            if (act === "keep") await this.resolveDupes([i]);
+            if (act === "ignore") {
+                try {
+                    await this.api.duplicates.ignore(g.photos.map((p) => p.id));
+                    sac.toast?.(this.t("dupes-ignored", "They won't be shown as duplicates again."));
+                    this._keep = null;
+                    await this.loadDupes();
+                } catch (err) { sac.toast?.(fb.errors.text(err, this.t("failed", "That didn't work.")), { kind: "error" }); }
+            }
+        }
+
+        /** Keeps the marked photo of each group in `indexes`; the others go
+         *  to the Files trash, their favourite and albums to the one kept. */
+        async resolveDupes(indexes) {
+            let trashed = 0, failed = 0;
+            for (const i of indexes) {
+                const g = this.dupes?.[i];
+                if (!g) continue;
+                const keep = this._keep.get(i) ?? g.keep;
+                try { trashed += (await this.api.duplicates.resolve(keep, g.photos.filter((p) => p.id !== keep).map((p) => p.id))).trashed || 0; }
+                catch { failed++; }
+            }
+            sac.toast?.(failed ? this.t("failed", "That didn't work.")
+                : trashed === 1 ? this.t("dupes-trashed-1", "1 photo moved to the trash.") : this.t("dupes-trashed", "{n} photos moved to the trash.", { n: trashed }),
+                failed ? { kind: "error" } : undefined);
+            this._keep = null;
+            await this.loadDupes();
+        }
+
+        async resolveAllDupes() {
+            const groups = this.dupes?.length ?? 0;
+            if (!groups) return;
+            const extra = this.dupes.reduce((n, g) => n + g.photos.length - 1, 0);
+            const answer = await sac.dialog.confirm({
+                title: this.t("dupes-all-title", "Keep the marked photo of every group?"),
+                message: this.t("dupes-all-msg", "{n} photos go to the Files trash; their favourites and albums move to the one kept. Restored there, a photo comes back.", { n: extra }),
+                buttons: [
+                    { action: "cancel", label: fb.t("fb.common.cancel", "Cancel") },
+                    { action: "ok", label: this.t("dupes-all-ok", "Delete {n}", { n: extra }), kind: "destructive" },
+                ],
+            });
+            if (answer === "ok") await this.resolveDupes(this.dupes.map((_, i) => i));
         }
 
         async loadPlaces() {
@@ -534,6 +680,7 @@
             if (this.view.kind === "albums") return this.t("albums-title", "Albums");
             if (this.view.kind === "places") return this.t("places", "Places");
             if (this.view.kind === "search") return `“${this.view.q}”`;
+            if (this.view.kind === "duplicates") return this.t("duplicates", "Duplicates");
             if (this.view.kind === "onthisday") return this.view.days ? this.t("this-week", "This week in earlier years") : this.t("on-this-day", "On this day");
             if (this.view.kind === "place") {
                 const p = this.places?.find((x) => x.id === this.view.place);
@@ -551,8 +698,18 @@
             this.cursor = -1;
             this.scroller.scrollTop = 0;
             const overview = view.kind === "albums" || view.kind === "places";
+            const dupes = view.kind === "duplicates";
             this.querySelector("#pv-cards").hidden = !overview;
-            this.querySelector("#pv-scrollwrap").hidden = overview;
+            this.querySelector("#pv-dupes").hidden = !dupes;
+            this.querySelector("#pv-scrollwrap").hidden = overview || dupes;
+            if (dupes) {
+                this.querySelector("#pv-empty").hidden = true;
+                this.paintSections();
+                if (this.split?.collapsed) this.split.show = "end";
+                await this.loadDupes();
+                this.paintBar();
+                return;
+            }
             this.paintSections();
             if (this.split?.collapsed) this.split.show = "end";
             if (overview) {
@@ -942,9 +1099,21 @@
             const title = this.querySelector("#pv-title");
             if (!title) return;
             title.textContent = this.currentTitle();
-            const overview = this.view.kind === "albums" || this.view.kind === "places";
+            const dupes = this.view.kind === "duplicates";
+            const overview = this.view.kind === "albums" || this.view.kind === "places" || dupes;
             this.querySelector("#pv-zoom-in").hidden = this.querySelector("#pv-zoom-out").hidden = overview;
             this.querySelector("#pv-add").hidden = overview;
+            this.querySelector("#pv-dupes-all").hidden = !dupes || !(this.dupes?.length > 1);
+            if (dupes) {
+                const groups = this.dupes?.length ?? 0;
+                const extra = (this.dupes || []).reduce((n, g) => n + g.photos.length - 1, 0);
+                this.querySelector("#pv-sub").textContent = groups === 0 ? this.t("dupes-none", "No duplicates found")
+                    : `${groups === 1 ? this.t("dupes-1", "1 group") : this.t("dupes-n", "{n} groups", { n: fb.format.num(groups) })} · ${
+                        extra === 1 ? this.t("dupes-extra-1", "1 photo could go") : this.t("dupes-extra", "{n} photos could go", { n: fb.format.num(extra) })}`;
+                this.querySelector("#pv-marktools").hidden = true;
+                this.querySelector("#pv-tools").hidden = false;
+                return;
+            }
             const n = this.view.kind === "albums" ? this.albums.length : this.view.kind === "places" ? (this.places?.length ?? 0) : this.total;
             const sub = this.view.kind === "albums"
                 ? [n === 1 ? this.t("albums-1", "1 album") : this.t("albums-n", "{n} albums", { n: fb.format.num(n) })]

@@ -417,7 +417,51 @@ def build(count, seed, work):
             ffmpeg_video(m, 3, w, h, utc, rng.randint(1, 10_000), upright.resize((w, h)) if BASES else None)
             files.append((m, f"{folder}/{m.name}"))
 
+    add_duplicates(items, files, work, random.Random(seed * 7919 + 1))
     return items, files
+
+
+def add_duplicates(items, files, work, rng):
+    """What a real library holds twice: exact copies in another folder, smaller
+    copies (a shared album keeps 2048 px at most), and bursts — frames a
+    moment apart. Drawn with their own random numbers, so the library around
+    them stays the same for a seed."""
+    jpgs = [(p, r) for p, r in files if p.suffix == ".JPG"]
+    item_of = {f"IMG_{1000 + it['no']:04d}": it for it in items}
+    picks = rng.sample(jpgs, min(len(jpgs), 11))
+    for i, (path, remote) in enumerate(picks):
+        it = item_of.get(path.stem)
+        if it is None:
+            continue
+        if i < 4:   # the same bytes, filed twice
+            folder = work / ROOT / "Kopien"
+            folder.mkdir(parents=True, exist_ok=True)
+            copy = folder / path.name
+            shutil.copyfile(path, copy)
+            files.append((copy, f"{ROOT}/Kopien/{copy.name}"))
+        elif i < 8:   # a smaller copy, as a shared album keeps it
+            folder = work / ROOT / "Geteilt"
+            folder.mkdir(parents=True, exist_ok=True)
+            img = Image.open(path)
+            exif = img.getexif()
+            small = img.convert("RGB")
+            small.thumbnail((800, 800), Image.Resampling.LANCZOS)
+            copy = folder / f"{path.stem}_geteilt.jpg"
+            small.save(copy, "JPEG", quality=68, exif=exif)
+            files.append((copy, f"{ROOT}/Geteilt/{copy.name}"))
+        else:   # a burst: two more frames a second apart
+            img = Image.open(path)
+            base = img.convert("RGB")
+            orientation = img.getexif().get(ExifTags.Base.Orientation, 1)
+            for n in (1, 2):
+                w, h = base.size
+                dx, dy = rng.randint(2, 8), rng.randint(2, 8)
+                frame = base.crop((dx, dy, w - (8 - dx), h - (8 - dy))).resize((w, h))
+                a = np.clip(np.asarray(frame).astype(float) * rng.uniform(0.97, 1.03), 0, 255).astype("uint8")
+                later = dict(it, taken=it["taken"] + dt.timedelta(seconds=n))
+                copy = path.with_name(f"{path.stem}_serie{n}.JPG")
+                Image.fromarray(a, "RGB").save(copy, "JPEG", quality=84, exif=exif_for(later, orientation))
+                files.append((copy, remote.rsplit("/", 1)[0] + "/" + copy.name))
 
 
 def api(base, space):

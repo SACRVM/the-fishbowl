@@ -60,6 +60,8 @@ public class PhotosService : BackgroundService
                 made += await scope.ServiceProvider.GetRequiredService<PhotoPreviews>().RunAsync(ctx, PreviewsPerPass, ct);
                 // Places by name: cheap (a lookup a photo), so many a pass.
                 await scope.ServiceProvider.GetRequiredService<PhotoRepository>().FillPlacesAsync(ctx, 2000, ct);
+                // Fingerprints for photos previewed before there were any.
+                await scope.ServiceProvider.GetRequiredService<PhotoPreviews>().FillHashesAsync(ctx, 400, ct);
             }
             catch (OperationCanceledException) { throw; }
             catch (Fishbowl.Core.Auth.InactiveAccountException) { }   // a pending or disabled account's folder

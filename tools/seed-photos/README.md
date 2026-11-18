@@ -49,3 +49,4 @@ Without any, the tool draws simple scenes itself.
 | Screenshots | 4 PNGs without any metadata |
 | Turned | 5 stored sideways with EXIF orientation 6 (upright only if honoured) |
 | No offset / no GPS | about 8 % / 12 % |
+| Duplicates | 4 exact copies in `Kopien/`, 4 smaller copies in `Geteilt/` (800 px, as a shared album keeps them), 3 bursts of three frames a second apart |

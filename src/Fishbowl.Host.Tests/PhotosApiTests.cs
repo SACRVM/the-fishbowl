@@ -9,6 +9,7 @@ using Fishbowl.Core.Models;
 using Fishbowl.Data;
 using Fishbowl.Data.Repositories;
 using ImageMagick;
+using ImageMagick.Drawing;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -206,6 +207,62 @@ public class PhotosApiTests : IClassFixture<WebApplicationFactory<Program>>, IDi
         await Ok(await c.PostAsync($"{P}/albums/{album}/items/remove", Body(new { ids = new[] { paris } }), Ct));
         Assert.Equal(lisbon, Album(await Ok(await c.GetAsync($"{P}/albums", Ct))).GetProperty("coverId").GetString());
         Assert.Equal(HttpStatusCode.NoContent, (await c.PutAsync($"{P}/albums/{album}/cover", Body(new { photoId = (string?)null }), Ct)).StatusCode);
+    }
+
+    // A picture with something in it (a flat one has no fingerprint).
+    private static byte[] Picture(string taken, string from, string to, int x, int width = 600, int height = 400)
+    {
+        using var image = new MagickImage($"gradient:{from}-{to}", (uint)width, (uint)height);
+        new Drawables().FillColor(MagickColors.White).Circle(x * width / 600.0, height / 2.0, x * width / 600.0 + width / 8.0, height / 2.0).Draw(image);
+        new Drawables().FillColor(MagickColors.Black).Rectangle(width * 0.7, height * 0.1, width * 0.9, height * 0.3).Draw(image);
+        var exif = new ExifProfile();
+        exif.SetValue(ExifTag.DateTimeOriginal, taken);
+        image.SetProfile(exif);
+        return image.ToByteArray(MagickFormat.Jpeg);
+    }
+
+    // Duplicates: the same bytes; the same picture smaller with the same
+    // date; another picture never. Keeping one moves the others' favourite
+    // and albums to it and sends them to the trash; "not duplicates" is kept.
+    [Fact]
+    public async Task Duplicates_AreFound_Kept_AndIgnored()
+    {
+        var c = As(Owner);
+        const string P = "/api/v1/photos";
+        string Id(JsonElement e) => e.GetProperty("id").GetString()!;
+        var first = Picture("2021:05:01 10:00:00", "navy", "skyblue", 150);
+        var a1 = Id(await Ok(await Upload(c, P, "a.jpg", first)));
+        var a2 = Id(await Ok(await Upload(c, P, "a-copy.jpg", first)));
+        var b1 = Id(await Ok(await Upload(c, P, "b.jpg", Picture("2022:06:01 12:00:00", "darkred", "orange", 420))));
+        var b2 = Id(await Ok(await Upload(c, P, "b-small.jpg", Picture("2022:06:01 12:00:00", "darkred", "orange", 420, 300, 200))));
+        var other = Id(await Ok(await Upload(c, P, "c.jpg", Picture("2022:06:01 12:03:00", "darkgreen", "yellow", 520))));
+
+        async Task<List<JsonElement>> Groups() =>
+            (await Ok(await c.GetAsync($"{P}/duplicates", Ct))).GetProperty("groups").EnumerateArray().ToList();
+        string[] Members(JsonElement g) => g.GetProperty("photos").EnumerateArray().Select(Id).Order().ToArray();
+        var groups = await Groups();
+        Assert.Equal(2, groups.Count);
+        var exact = groups.Single(g => g.GetProperty("exact").GetBoolean());
+        Assert.Equal(new[] { a1, a2 }.Order(), Members(exact));
+        var near = groups.Single(g => !g.GetProperty("exact").GetBoolean());
+        Assert.Equal(new[] { b1, b2 }.Order(), Members(near));
+        Assert.Equal(b1, near.GetProperty("keep").GetString());   // the larger picture
+        Assert.DoesNotContain(groups, g => Members(g).Contains(other));
+
+        // Keep the larger: the smaller's favourite and album go with it.
+        await Ok(await c.PutAsync($"{P}/favorite", Body(new { ids = new[] { b2 }, favorite = true }), Ct));
+        var album = Id(await Ok(await c.PostAsync($"{P}/albums", Body(new { name = "June" }), Ct)));
+        await Ok(await c.PostAsync($"{P}/albums/{album}/items", Body(new { ids = new[] { b2 } }), Ct));
+        var resolved = await Ok(await c.PostAsync($"{P}/duplicates/resolve", Body(new { keep = b1, remove = new[] { b2 } }), Ct));
+        Assert.Equal(1, resolved.GetProperty("trashed").GetInt32());
+        var kept = await Ok(await c.GetAsync($"{P}/{b1}", Ct));
+        Assert.True(kept.GetProperty("favorite").GetBoolean());
+        Assert.Contains(album, kept.GetProperty("albums").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync($"{P}/{b2}", Ct)).StatusCode);
+
+        // Not duplicates: the pair stays apart from now on.
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync($"{P}/duplicates/ignore", Body(new { ids = new[] { a1, a2 } }), Ct)).StatusCode);
+        Assert.Empty(await Groups());
     }
 
     [Fact]

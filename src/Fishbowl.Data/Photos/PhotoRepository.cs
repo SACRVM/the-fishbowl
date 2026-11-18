@@ -257,6 +257,147 @@ public sealed class PhotoRepository
         return list;
     }
 
+    // ───────────────────────────── duplicates ─────────────────────────────
+
+    private sealed class TwinRow
+    {
+        public string Id { get; set; } = "";
+        public string Kind { get; set; } = "";
+        public string Path { get; set; } = "";
+        public string TakenAt { get; set; } = "";
+        public long? TakenOffset { get; set; }
+        public long? Width { get; set; }
+        public long? Height { get; set; }
+        public long Favorite { get; set; }
+        public long? Phash { get; set; }
+        public long Thumb { get; set; }
+        public string UpdatedAt { get; set; } = "";
+        public long? Size { get; set; }
+        public string? Sha256 { get; set; }
+        public long Albums { get; set; }
+    }
+
+    public const int MaxDuplicateGroups = 500;
+
+    /// <summary>The time two shots of the same picture may lie apart.</summary>
+    public static readonly TimeSpan SameMoment = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The library's duplicates, newest first: photos with the same bytes,
+    /// and photos whose fingerprints are at most <see cref="PerceptualHash.SameWithin"/>
+    /// bits apart and taken within <see cref="SameMoment"/> — a copy at
+    /// another size, the next frame of a burst — or, taken whenever, at most
+    /// <see cref="PerceptualHash.AlwaysSameWithin"/> apart in the same shape
+    /// (a copy that lost its date). Pairs said not to be duplicates stay
+    /// apart. Videos aren't compared.
+    /// </summary>
+    public async Task<IReadOnlyList<PhotoDuplicates>> DuplicatesAsync(ContextRef ctx, CancellationToken ct = default)
+    {
+        using var db = _db.CreateContextConnection(ctx);
+        var rows = (await db.QueryAsync<TwinRow>(new CommandDefinition(@"
+            SELECT p.id, p.kind, p.path, p.taken_at, p.taken_offset, p.width, p.height, p.favorite, p.phash, p.thumb, p.updated_at,
+                   o.size, o.sha256,
+                   (SELECT COUNT(*) FROM photo_album_items i WHERE i.photo_id = p.id) AS albums
+            FROM photos p LEFT JOIN photo_parts o ON o.photo_id = p.id AND o.role = 'original'
+            WHERE p.gone_at IS NULL AND p.kind <> 'video'", cancellationToken: ct))).ToList();
+        var apart = (await db.QueryAsync<(string A, string B)>(new CommandDefinition(
+            "SELECT a, b FROM photo_not_dupes", cancellationToken: ct))).Select(x => (x.A, x.B)).ToHashSet();
+
+        var taken = rows.Select(r => Parse(r.TakenAt).Ticks).ToArray();
+        var shape = rows.Select(r => r.Width is > 0 && r.Height is > 0 ? (double)r.Width.Value / r.Height.Value : 0).ToArray();
+        bool Same(int i, int j)
+        {
+            var d = PerceptualHash.Distance(rows[i].Phash!.Value, rows[j].Phash!.Value);
+            if (d <= PerceptualHash.SameWithin && Math.Abs(taken[i] - taken[j]) <= SameMoment.Ticks) return true;
+            return d <= PerceptualHash.AlwaysSameWithin && shape[i] > 0 && shape[j] > 0 && Math.Abs(shape[i] / shape[j] - 1) < 0.03;
+        }
+        var parent = Enumerable.Range(0, rows.Count).ToArray();
+        int Find(int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; }
+        bool Apart(int i, int j) => apart.Contains(string.CompareOrdinal(rows[i].Id, rows[j].Id) < 0 ? (rows[i].Id, rows[j].Id) : (rows[j].Id, rows[i].Id));
+        void Union(int i, int j) { if (!Apart(i, j)) parent[Find(i)] = Find(j); }
+
+        // The same bytes.
+        foreach (var same in Enumerable.Range(0, rows.Count).Where(i => rows[i].Sha256 is not null).GroupBy(i => rows[i].Sha256))
+        {
+            var first = same.First();
+            foreach (var i in same.Skip(1)) Union(i, first);
+        }
+        // The same picture: within SameWithin bits. Eight one-byte slices —
+        // two fingerprints that close share at least two of them, so only
+        // photos in a common bucket are compared.
+        var buckets = new Dictionary<int, List<int>>();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Phash is not { } h || h == 0) continue;
+            for (var s = 0; s < 8; s++)
+            {
+                var key = s << 8 | (int)((unchecked((ulong)h) >> (s * 8)) & 0xFF);
+                if (!buckets.TryGetValue(key, out var list)) buckets[key] = list = new List<int>();
+                list.Add(i);
+            }
+        }
+        foreach (var list in buckets.Values)
+        {
+            if (list.Count < 2 || list.Count > 4000) continue;   // a flat picture's slice says nothing
+            for (var x = 0; x < list.Count; x++)
+                for (var y = x + 1; y < list.Count; y++)
+                {
+                    var (i, j) = (list[x], list[y]);
+                    if (Find(i) != Find(j) && Same(i, j)) Union(i, j);
+                }
+        }
+
+        PhotoTwin Twin(TwinRow r) => new(r.Id, r.Kind, r.Path, Parse(r.TakenAt), (int?)r.TakenOffset, (int?)r.Width, (int?)r.Height,
+            r.Size, r.Favorite != 0, (int)r.Albums, r.Thumb == PhotoThumbStates.Made, Parse(r.UpdatedAt).Ticks.ToString(CultureInfo.InvariantCulture));
+        return Enumerable.Range(0, rows.Count).GroupBy(Find).Where(g => g.Count() > 1)
+            .Select(g =>
+            {
+                var members = g.Select(i => rows[i]).OrderByDescending(r => r.TakenAt, StringComparer.Ordinal).ToList();
+                var keep = members.OrderByDescending(r => (r.Width ?? 0) * (r.Height ?? 0)).ThenByDescending(r => r.Size ?? 0)
+                    .ThenByDescending(r => r.Favorite).ThenByDescending(r => r.Albums).ThenBy(r => r.Path, StringComparer.Ordinal).First();
+                var exact = members.All(r => r.Sha256 is not null && r.Sha256 == members[0].Sha256);
+                return new PhotoDuplicates(exact, keep.Id, members.Select(Twin).ToList());
+            })
+            .OrderByDescending(d => d.Photos[0].TakenAt).Take(MaxDuplicateGroups).ToList();
+    }
+
+    /// <summary>
+    /// Keeps one of a group: the others' favourite and albums move to it,
+    /// then their files go to the Files trash (restored there, a photo comes
+    /// back). Returns how many went.
+    /// </summary>
+    public async Task<int> ResolveDuplicatesAsync(ContextRef ctx, string keep, IReadOnlyList<string> remove, string actor, CancellationToken ct = default)
+    {
+        var others = remove.Where(id => id != keep).Distinct().Take(MaxIdsPerCall).ToArray();
+        if (others.Length == 0) return 0;
+        await _db.WithContextTransactionAsync(ctx, (db, tx, _) =>
+        {
+            if (db.ExecuteScalar<long>("SELECT COUNT(*) FROM photos WHERE id = @keep AND gone_at IS NULL", new { keep }, tx) == 0)
+                throw PhotoException.NotFound();
+            var now = Now();
+            if (db.ExecuteScalar<long>("SELECT COUNT(*) FROM photos WHERE id IN @others AND favorite = 1", new { others }, tx) > 0)
+                db.Execute("UPDATE photos SET favorite = 1, updated_at = @now WHERE id = @keep", new { keep, now }, tx);
+            db.Execute(@"INSERT OR IGNORE INTO photo_album_items (album_id, photo_id, position, added_at)
+                         SELECT album_id, @keep, position, @now FROM photo_album_items WHERE photo_id IN @others",
+                new { keep, others, now }, tx);
+            return Task.CompletedTask;
+        }, ct);
+        return await TrashAsync(ctx, others, actor, ct);
+    }
+
+    /// <summary>These photos aren't duplicates of each other: never grouped again.</summary>
+    public async Task IgnoreDuplicatesAsync(ContextRef ctx, IReadOnlyList<string> ids, CancellationToken ct = default)
+    {
+        var list = ids.Distinct().Take(100).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        using var db = _db.CreateContextConnection(ctx);
+        using var tx = db.BeginTransaction();
+        for (var i = 0; i < list.Length; i++)
+            for (var j = i + 1; j < list.Length; j++)
+                db.Execute("INSERT OR IGNORE INTO photo_not_dupes (a, b) VALUES (@a, @b)", new { a = list[i], b = list[j] }, tx);
+        tx.Commit();
+        await Task.CompletedTask;
+    }
+
     // ───────────────────────────── favourites ─────────────────────────────
 
     public async Task<int> SetFavoriteAsync(ContextRef ctx, IReadOnlyList<string> ids, bool favorite, CancellationToken ct = default)

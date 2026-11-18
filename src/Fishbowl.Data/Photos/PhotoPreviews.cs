@@ -105,14 +105,46 @@ public sealed class PhotoPreviews
             state = PhotoThumbStates.Failed;
             _logger.LogInformation("No preview for photo {PhotoId}: {Reason}", id, ex.Message);
         }
+        // The fingerprint for near-duplicates, from the small preview.
+        var phash = made is null ? null : PerceptualHash.Of(PathOf(_db, ctx, id, Size.Small));
         using var db = _db.CreateContextConnection(ctx);
         // The size as shown counts for the grid's layout; a video keeps the
         // size its file says.
         db.Execute(@"UPDATE photos SET thumb = @state,
                          width = CASE WHEN @w IS NOT NULL AND kind <> 'video' THEN @w ELSE coalesce(width, @w) END,
                          height = CASE WHEN @h IS NOT NULL AND kind <> 'video' THEN @h ELSE coalesce(height, @h) END,
+                         phash = @phash,
                          updated_at = @now
                      WHERE id = @id AND path = @path",
-            new { state, w = made?.Width, h = made?.Height, id, path, now = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) });
+            new { state, w = made?.Width, h = made?.Height, phash, id, path, now = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) });
+    }
+
+    /// <summary>
+    /// Fingerprints for photos whose previews were made before there were
+    /// any (user schema v33): read from their small preview, `max` a pass.
+    /// </summary>
+    public async Task<int> FillHashesAsync(ContextRef ctx, int max, CancellationToken ct = default)
+    {
+        List<string> ids;
+        using (var db = _db.CreateContextConnection(ctx))
+            ids = (await db.QueryAsync<string>(new CommandDefinition(
+                "SELECT id FROM photos WHERE phash IS NULL AND thumb = 1 AND gone_at IS NULL AND kind <> 'video' ORDER BY taken_at DESC LIMIT @max",
+                new { max }, cancellationToken: ct))).ToList();
+        if (ids.Count == 0) return 0;
+        var hashes = new List<(string Id, long Hash)>();
+        foreach (var id in ids)
+        {
+            ct.ThrowIfCancellationRequested();
+            // 0 for a preview that can't be read: not asked again, never a twin.
+            hashes.Add((id, PerceptualHash.Of(PathOf(_db, ctx, id, Size.Small)) ?? 0));
+        }
+        using (var db = _db.CreateContextConnection(ctx))
+        {
+            using var tx = db.BeginTransaction();
+            foreach (var (id, hash) in hashes)
+                db.Execute("UPDATE photos SET phash = @hash WHERE id = @id", new { id, hash }, tx);
+            tx.Commit();
+        }
+        return hashes.Count;
     }
 }

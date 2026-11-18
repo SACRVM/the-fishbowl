@@ -24,6 +24,8 @@ namespace Fishbowl.Api.Endpoints;
 //          q: every word a year, a month (en/de), a place or country, a camera, a file name or a title;
 //          around=MM-DD (± days 0–15) and before=<year>: that day in earlier years
 //   GET    …/places                          the towns there are photos of (GeoNames, shipped), with counts and covers
+//   GET    …/duplicates                      groups of the same picture; POST …/duplicates/resolve { keep, remove },
+//          POST …/duplicates/ignore { ids }   writers
 //   GET    …/{id}                            a photo with its parts and albums
 //   GET    …/{id}/preview/{s|l}?v=           its preview (WebP); 404 preview_not_ready
 //   PUT    …/favorite   { ids, favorite }    writers
@@ -115,6 +117,7 @@ public static class PhotosApi
     public sealed record FavoriteBody(string[]? Ids, bool Favorite);
     public sealed record AlbumBody(string? Name);
     public sealed record CoverBody(string? PhotoId);
+    public sealed record ResolveBody(string? Keep, string[]? Remove);
 
     private static string[] Ids(string[]? ids) => (ids ?? []).Where(i => !string.IsNullOrWhiteSpace(i)).ToArray();
 
@@ -231,6 +234,44 @@ public static class PhotosApi
         g.MapPost("/albums/{id}/items/remove", (string id, IdsBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
             Results.Ok(new { removed = await photos.RemoveFromAlbumAsync(t.Ctx, id, Ids(body.Ids), ct) })))
             .WithName($"Remove{tag}PhotosFromAlbum").WithSummary("Takes photos out of an album (they stay in the library).");
+
+        g.MapGet("/duplicates", (HttpContext http, CancellationToken _) => Run(http, space, write: false, async (t, photos, ct) =>
+            Results.Ok(new
+            {
+                groups = (await photos.DuplicatesAsync(t.Ctx, ct)).Select(d => new
+                {
+                    d.Exact,
+                    d.Keep,
+                    photos = d.Photos.Select(p => new
+                    {
+                        p.Id,
+                        p.Kind,
+                        p.Path,
+                        p.TakenAt,
+                        offset = p.TakenOffset,
+                        p.Width,
+                        p.Height,
+                        p.Size,
+                        p.Favorite,
+                        p.Albums,
+                        preview = p.Preview,
+                        p.Version,
+                    }),
+                }),
+            })))
+            .WithName($"List{tag}PhotoDuplicates").WithSummary("Groups of photos that are the same picture (the same bytes, or nearly the same), newest first.");
+
+        g.MapPost("/duplicates/resolve", (ResolveBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Keep)) return ApiErrors.BadRequest("keep_required", "Name the photo to keep.");
+            return Results.Ok(new { trashed = await photos.ResolveDuplicatesAsync(t.Ctx, body.Keep, Ids(body.Remove), t.UserId, ct) });
+        })).WithName($"Resolve{tag}PhotoDuplicates").WithSummary("Keeps one photo of a group: the others' favourite and albums move to it, their files go to the trash.");
+
+        g.MapPost("/duplicates/ignore", (IdsBody body, HttpContext http) => Run(http, space, write: true, async (t, photos, ct) =>
+        {
+            await photos.IgnoreDuplicatesAsync(t.Ctx, Ids(body.Ids), ct);
+            return Results.NoContent();
+        })).WithName($"Ignore{tag}PhotoDuplicates").WithSummary("These photos aren't duplicates of each other.");
 
         g.MapGet("/places", (HttpContext http, CancellationToken _) => Run(http, space, write: false, async (t, photos, ct) =>
             Results.Ok(new { places = await photos.PlacesAsync(t.Ctx, ct) })))

@@ -13,7 +13,7 @@ public class DatabaseFactory
 {
     /// <summary>The user/space schema head: the PRAGMA user_version a context
     /// DB has once it is open. Raise it with every ApplyUserVN.</summary>
-    public const int UserSchemaHead = 33;
+    public const int UserSchemaHead = 34;
 
     private readonly string _dataRoot;
     private readonly string _usersPath;
@@ -645,14 +645,32 @@ public class DatabaseFactory
         if (version < 33)
         {
             ApplyUserV33(connection);
-            connection.Execute($"PRAGMA user_version = {UserSchemaHead}");
+            connection.Execute("PRAGMA user_version = 33");
             _logger.LogInformation("Applied user schema v33 to {DbPath}", ((SqliteConnection)connection).DataSource);
+            version = 33;
+        }
+
+        if (version < 34)
+        {
+            ApplyUserV34(connection);
+            connection.Execute($"PRAGMA user_version = {UserSchemaHead}");
+            _logger.LogInformation("Applied user schema v34 to {DbPath}", ((SqliteConnection)connection).DataSource);
         }
     }
 
+    // Photos the person said aren't duplicates of each other: a pair a row,
+    // the smaller id first. No foreign keys — a row of a photo that went is
+    // harmless, and one that comes back keeps the answer.
+    private static void ApplyUserV34(IDbConnection connection) => connection.Execute(@"
+        CREATE TABLE IF NOT EXISTS photo_not_dupes (
+            a  TEXT NOT NULL,
+            b  TEXT NOT NULL,
+            PRIMARY KEY (a, b)
+        );");
+
     // Photos, finished (spec 2026-10-30-photos-design, decided 2026-11-18): a
-    // photo's place by name — `place` the nearest town, '' when none is near
-    // (looked up once; NULL = not yet), `country` its ISO code — and `phash`,
+    // photo's place by name — `place` the town's GeoNames id (PlaceFinder),
+    // '' when none is near (looked up once; NULL = not yet), `country` its ISO code — and `phash`,
     // a 64-bit fingerprint of the picture for near-duplicates (from the small
     // preview); an album's chosen cover (`cover_id`, NULL = its newest).
     private static void ApplyUserV33(IDbConnection connection)

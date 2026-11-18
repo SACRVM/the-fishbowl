@@ -97,6 +97,16 @@ public sealed record PhotoAlbum(
     string? CoverVersion = null,
     bool CoverChosen = false);
 
+/// <summary>One photo of a group of duplicates, with what tells the copies apart.</summary>
+public sealed record PhotoTwin(string Id, string Kind, string Path, DateTime TakenAt, int? TakenOffset, int? Width, int? Height,
+    long? Size, bool Favorite, int Albums, bool Preview, string Version);
+
+/// <summary>Photos that are the same picture: the same bytes (Exact), or the
+/// same picture at another size or quality, or the next frame of a burst.
+/// Keep is the one to keep by default — the largest picture, then the
+/// largest file.</summary>
+public sealed record PhotoDuplicates(bool Exact, string Keep, IReadOnlyList<PhotoTwin> Photos);
+
 /// <summary>A place photos were taken in, with how many and the newest as its cover.</summary>
 public sealed record PhotoPlace(string Id, string Name, string? NameDe, string Country, int Count, string? CoverId, string? CoverVersion);
 
