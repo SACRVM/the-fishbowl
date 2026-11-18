@@ -93,6 +93,47 @@ public sealed class MediaTests : IDisposable
         Assert.Null(info.TakenAt);
     }
 
+    // A file that says no date: the one in its name, wall clock, no offset.
+    [Theory]
+    [InlineData("Bildschirmfoto 2021-08-05 um 13.07.35.png", "2021-08-05T13:07:35")]
+    [InlineData("Screenshot 2021-08-05 at 13.07.35.png", "2021-08-05T13:07:35")]
+    [InlineData("Screen Shot 2021-08-05 at 1.07.35 PM.png", "2021-08-05T13:07:35")]
+    [InlineData("Screen Shot 2021-08-05 at 12.07.35 AM.png", "2021-08-05T00:07:35")]
+    [InlineData("Screenshot_20210805-130735.png", "2021-08-05T13:07:35")]
+    [InlineData("IMG_20210805_130735.jpg", "2021-08-05T13:07:35")]
+    [InlineData("PXL_20210805_130735123.jpg", "2021-08-05T13:07:35")]
+    [InlineData("20210805_130735.jpg", "2021-08-05T13:07:35")]
+    [InlineData("WhatsApp Image 2021-08-05 at 13.07.35.jpeg", "2021-08-05T13:07:35")]
+    [InlineData("IMG-20210805-WA0001.jpg", "2021-08-05T12:00:00")]
+    [InlineData("Photos/2019/07/photo_2019-07-14_09-30-00.jpg", "2019-07-14T09:30:00")]
+    public void NameDate_ReadsTheDateInTheName(string name, string wall)
+    {
+        var d = MediaReader.NameDate(name);
+        Assert.NotNull(d);
+        Assert.Equal(DateTime.Parse(wall, System.Globalization.CultureInfo.InvariantCulture), d!.Value.DateTime);
+        Assert.Equal(TimeSpan.Zero, d.Value.Offset);
+    }
+
+    [Theory]
+    [InlineData("IMG_1595.JPG")]
+    [InlineData("Urlaub 2019.jpg")]
+    [InlineData("20211305_120000.jpg")]       // no 13th month
+    [InlineData("20210231_120000.jpg")]       // no 31 February
+    [InlineData("18990101_120000.jpg")]
+    [InlineData("1234567890123.jpg")]
+    public void NameDate_IsNothing_WithoutARealDate(string name) => Assert.Null(MediaReader.NameDate(name));
+
+    [Fact]
+    public void Reader_WithoutMetadata_TakesTheDateInTheName()
+    {
+        var path = Path.Combine(_dir, "Bildschirmfoto 2021-08-05 um 13.07.35.png");
+        using (var img = new ImageMagick.MagickImage(ImageMagick.MagickColors.Teal, 40, 30)) img.Write(path, ImageMagick.MagickFormat.Png);
+        using var stream = File.OpenRead(path);
+        var info = MediaReader.Read(stream, path);
+        Assert.False(info.OffsetKnown);
+        Assert.Equal(new DateTime(2021, 8, 5, 13, 7, 35), info.TakenAt!.Value.DateTime);
+    }
+
     [Theory]
     [InlineData("+52.5163+013.3777+034.000/", 52.5163, 13.3777)]
     [InlineData("-33.8688+151.2093/", -33.8688, 151.2093)]

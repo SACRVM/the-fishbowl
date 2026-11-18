@@ -977,7 +977,6 @@
             if (this._viewer?.isConnected) { this._viewer.close(); }
             let current = index;
             let detail = null;
-            let live = false;
             const win = document.createElement("sac-window");
             win.className = "fb-photo-viewer";
             win.setAttribute("escape-closes", "");
@@ -986,7 +985,15 @@
             win.innerHTML = `
                 <style>
                     sac-window.fb-photo-viewer .pvw { display: flex; height: 100%; min-height: 0; gap: 0; }
-                    sac-window.fb-photo-viewer sac-quick-look { flex: 1; min-width: 0; height: 100%; }
+                    sac-window.fb-photo-viewer .pvw-stage { position: relative; flex: 1; min-width: 0; height: 100%; }
+                    sac-window.fb-photo-viewer sac-quick-look { width: 100%; height: 100%; }
+                    /* A Live Photo's movie over its still: once through, then gone. */
+                    sac-window.fb-photo-viewer .pvw-live {
+                        position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+                        background: var(--panel); opacity: 0; transition: opacity 160ms ease; pointer-events: none;
+                    }
+                    sac-window.fb-photo-viewer .pvw-live.on { opacity: 1; pointer-events: auto; }
+                    @media (prefers-reduced-motion: reduce) { sac-window.fb-photo-viewer .pvw-live { transition: none; } }
                     sac-window.fb-photo-viewer .pvw-info { width: 300px; flex: none; overflow-y: auto; padding: 4px 4px 4px 20px; border-left: 1px solid var(--border); }
                     sac-window.fb-photo-viewer .pvw-info dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; font-size: 0.875rem; }
                     sac-window.fb-photo-viewer .pvw-info dt { color: var(--text-muted); }
@@ -1004,23 +1011,23 @@
                     <button type="button" class="btn danger pv-write" data-act="delete"><sac-icon name="trash"></sac-icon> ${esc(fb.t("fb.common.delete", "Delete"))}</button>
                 </div>
                 <div class="pvw">
-                    <sac-quick-look></sac-quick-look>
+                    <div class="pvw-stage">
+                        <sac-quick-look></sac-quick-look>
+                        <video class="pvw-live" playsinline preload="none" aria-hidden="true"></video>
+                    </div>
                     <aside class="pvw-info" id="pvw-info"></aside>
                 </div>`;
             if (!this.writable) for (const el of win.querySelectorAll(".pv-write")) el.remove();
             const look = win.querySelector("sac-quick-look");
+            const liveVideo = win.querySelector(".pvw-live");
             const info = win.querySelector("#pvw-info");
             let showInfo = true;
             try { showInfo = localStorage.getItem("fb.photos.info") !== "0"; } catch { /* storage off */ }
             info.hidden = !showInfo;
             const btn = (act) => win.querySelector(`[data-act="${act}"]`);
 
-            const sourceFor = (p, d, asLive) => {
+            const sourceFor = (p, d) => {
                 const part = (role) => d?.parts?.find((x) => x.role === role);
-                if (asLive && part("live")) {
-                    const movie = part("live");
-                    return { url: this.files.contentUrl(movie.path, { inline: true }), type: "video/quicktime", name: movie.path.split("/").pop() };
-                }
                 if (p.kind === "video") {
                     const path = d?.path ?? part("original")?.path;
                     return path ? { url: this.files.contentUrl(path, { inline: true }), type: /\.mp4$|\.m4v$/i.test(path) ? "video/mp4" : "video/quicktime", name: path.split("/").pop() } : null;
@@ -1068,24 +1075,70 @@
                 }
                 btn("info").classList.toggle("on", !info.hidden);
                 const id = p.id;
+                const still = () => (this.at(current)?.id ?? id) === id;
                 if (!detail || detail.id !== id) {
                     detail = null;
-                    live = false;
-                    look.source = sourceFor(p, null, false);
+                    stopLive();
+                    // At once the small preview the grid already holds; the
+                    // large one replaces it once it is here (below).
+                    look.source = p.preview && p.kind !== "video"
+                        ? { url: this.api.previewUrl(p, "s"), type: "image/webp", name: "photo.webp" }
+                        : sourceFor(p, null);
                     try { detail = await this.api.get(id); } catch { detail = null; }
-                    if ((this.at(current)?.id ?? id) !== id) return;
+                    if (!still()) return;
                 }
-                const hasLive = !!detail?.parts?.some((x) => x.role === "live");
-                btn("live").hidden = !hasLive;
-                btn("live").classList.toggle("on", live);
-                const src = sourceFor(p, detail, live);
-                if (src && look.source?.url !== src.url) look.source = src;
+                btn("live").hidden = !detail?.parts?.some((x) => x.role === "live");
+                const src = sourceFor(p, detail);
+                if (src && look.source?.url !== src.url) {
+                    if (src.type === "image/webp") await preload(src.url);
+                    if (!still()) return;
+                    look.source = src;
+                }
+                // The neighbours' large previews, so ← and → show at once.
+                for (const n of [current + 1, current - 1]) {
+                    const q = this.at(n);
+                    if (q?.preview && q.kind !== "video") preload(this.api.previewUrl(q, "l"));
+                }
                 const original = detail?.parts?.find((x) => x.role === "original") || detail?.parts?.[0];
                 const dl = btn("download");
                 if (original) { dl.href = this.files.contentUrl(original.path); dl.setAttribute("download", original.path.split("/").pop()); }
                 paintInfo();
             };
             this._viewerSync = () => { detail = null; paint(); };
+
+            // A large preview fetched and decoded before it is shown: the
+            // small one stays until then, never an empty stage.
+            const preloaded = new Map();
+            function preload(url) {
+                if (!preloaded.has(url)) {
+                    const img = new Image();
+                    img.decoding = "async";
+                    img.src = url;
+                    preloaded.set(url, img.decode().catch(() => {}));
+                    if (preloaded.size > 12) preloaded.delete(preloaded.keys().next().value);
+                }
+                return preloaded.get(url);
+            }
+
+            // Live: the movie once over the still, with its sound, then the
+            // still again (Apple's press-and-hold). A click or Escape stops it.
+            function stopLive() {
+                liveVideo.classList.remove("on");
+                liveVideo.pause();
+                btn("live")?.classList.remove("on");
+            }
+            const playLive = async () => {
+                const movie = detail?.parts?.find((x) => x.role === "live");
+                if (!movie) return;
+                const url = this.files.contentUrl(movie.path, { inline: true });
+                if (liveVideo.dataset.src !== url) { liveVideo.dataset.src = url; liveVideo.src = url; }
+                liveVideo.currentTime = 0;
+                liveVideo.classList.add("on");
+                btn("live").classList.add("on");
+                try { await liveVideo.play(); } catch { stopLive(); }
+            };
+            liveVideo.addEventListener("ended", stopLive);
+            liveVideo.addEventListener("click", stopLive);
 
             look.addEventListener("sac:nav", (e) => {
                 const next = clamp(current + e.detail.direction, 0, this.total - 1);
@@ -1096,9 +1149,18 @@
                 paint();
             });
             look.addEventListener("sac:dismiss", () => win.close());
+            // Escape stops a playing Live movie first (capture: before the
+            // window's own Escape and the quick look's dismiss see it).
+            win.addEventListener("keydown", (e) => {
+                if (e.key !== "Escape" || !liveVideo.classList.contains("on")) return;
+                e.preventDefault();
+                e.stopPropagation();
+                stopLive();
+            }, true);
             win.addEventListener("keydown", (e) => {
                 if (e.target.closest?.("input, textarea")) return;
                 if (e.key === "i" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); btn("info").click(); }
+                else if (e.key === "l" && !e.ctrlKey && !e.metaKey && !btn("live").hidden) { e.preventDefault(); btn("live").click(); }
                 else if (e.key === "f" && !e.ctrlKey && !e.metaKey && btn("fav")) { e.preventDefault(); btn("fav").click(); }
                 else if ((e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey))) && btn("delete")) { e.preventDefault(); btn("delete").click(); }
             });
@@ -1107,7 +1169,7 @@
                 try { localStorage.setItem("fb.photos.info", info.hidden ? "0" : "1"); } catch { /* storage off */ }
                 paint();
             });
-            btn("live").addEventListener("click", () => { live = !live; paint(); });
+            btn("live").addEventListener("click", () => (liveVideo.classList.contains("on") ? stopLive() : playLive()));
             btn("fav")?.addEventListener("click", async () => {
                 const p = this.at(current);
                 if (p) { await this.setFavorite([p.id], !p.favorite); paint(); }
@@ -1123,6 +1185,8 @@
                 paint();
             });
             win.addEventListener("sac:close", () => {
+                stopLive();
+                liveVideo.removeAttribute("src");
                 win.remove();
                 this._viewer = null;
                 this._viewerSync = null;

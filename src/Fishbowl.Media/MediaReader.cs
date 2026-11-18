@@ -30,7 +30,7 @@ public sealed record MediaInfo(
     string? ContentId,
     string? BurstId);
 
-public static class MediaReader
+public static partial class MediaReader
 {
     /// <summary>
     /// Reads what the file holds. Never throws for a file it can't read: what
@@ -41,9 +41,10 @@ public static class MediaReader
         var kind = MediaTypes.KindOf(fileName);
         IReadOnlyList<MetadataExtractor.Directory> dirs;
         try { dirs = ImageMetadataReader.ReadMetadata(stream); }
-        catch (Exception) { return new MediaInfo(kind, null, false, null, null, null, null, null, null, null, null, null); }
+        catch (Exception) { return new MediaInfo(kind, NameDate(fileName), false, null, null, null, null, null, null, null, null, null); }
 
         var (taken, offsetKnown) = kind == MediaKind.Video ? VideoDate(dirs) : PhotoDate(dirs);
+        if (taken is null) (taken, offsetKnown) = (NameDate(fileName), false);
         var (width, height) = Size(dirs, kind);
         var (lat, lon) = Place(dirs);
         var ifd0 = dirs.OfType<ExifIfd0Directory>().FirstOrDefault();
@@ -104,6 +105,34 @@ public static class MediaReader
                 : (new DateTimeOffset(wall.Value, TimeSpan.Zero), false);
         }
         return (null, false);
+    }
+
+    // A file that says no date often has it in its name — a screenshot, a
+    // messenger's or an Android camera's picture: "Bildschirmfoto 2021-08-05
+    // um 13.07.35", "Screenshot 2021-08-05 at 13.07.35", "Screen Shot
+    // 2021-08-05 at 1.07.35 PM", "Screenshot_20210805-130735",
+    // "IMG_20210805_130735", "PXL_20210805_130735123", "20210805_130735",
+    // "WhatsApp Image 2021-08-05 at 13.07.35", "IMG-20210805-WA0001" (a date
+    // alone is noon). The wall clock, with no offset; a year before 1990 or
+    // an impossible date is no date.
+    [GeneratedRegex(@"(?<![0-9])(?<y>(?:19|20)\d\d)[-_.]?(?<mo>0[1-9]|1[0-2])[-_.]?(?<d>0[1-9]|[12]\d|3[01])(?![0-9])(?:(?:[ _T-]|\s(?:at|um|à|a las)\s)(?<h>[01]?\d|2[0-3])[.:_-]?(?<mi>[0-5]\d)[.:_-]?(?<s>[0-5]\d)(?:\d{0,3})?(?:\s?(?<ampm>[AaPp][Mm]))?)?", RegexOptions.CultureInvariant)]
+    private static partial Regex NameDatePattern();
+
+    internal static DateTimeOffset? NameDate(string fileName)
+    {
+        var m = NameDatePattern().Match(Path.GetFileNameWithoutExtension(fileName));
+        if (!m.Success) return null;
+        int N(string g) => int.Parse(m.Groups[g].Value, CultureInfo.InvariantCulture);
+        var (y, mo, d) = (N("y"), N("mo"), N("d"));
+        if (y < 1990 || d > DateTime.DaysInMonth(y, mo)) return null;
+        var (h, mi, sec) = m.Groups["h"].Success ? (N("h"), N("mi"), N("s")) : (12, 0, 0);
+        if (m.Groups["ampm"].Success)
+        {
+            if (h is < 1 or > 12) return null;
+            var pm = m.Groups["ampm"].Value is "PM" or "pm" or "Pm" or "pM";
+            h = h % 12 + (pm ? 12 : 0);
+        }
+        return new DateTimeOffset(new DateTime(y, mo, d, h, mi, sec, DateTimeKind.Unspecified), TimeSpan.Zero);
     }
 
     internal static DateTime? ExifWallClock(string? s)
