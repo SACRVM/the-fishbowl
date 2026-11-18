@@ -155,6 +155,8 @@ public sealed class MediaTests : IDisposable
         Assert.Equal(lisbon, places.Get(lisbon.Id));
         Assert.Contains(places.Named("lissab"), p => p.Id == lisbon.Id);
         Assert.Contains(places.Named("MÜNCHEN"), p => p.Country == "DE" && p.Name == "Munich");
+        // Dozens of towns are called Paris: the French one is among them.
+        Assert.Contains(places.Named("paris"), p => p.Country == "FR" && p.Name == "Paris");
         Assert.Empty(places.Named("x"));
         Assert.Equal("zurich", PlaceFinder.Fold(" Zürich "));
         Assert.Equal("strasse", PlaceFinder.Fold("Straße"));

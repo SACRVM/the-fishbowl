@@ -115,8 +115,14 @@ public sealed class PlaceFinder
         var key = Fold(text);
         if (key.Length < 2) return [];
         var t = _table.Value;
-        var lo = Array.BinarySearch(t.NameKeys, key, StringComparer.Ordinal);
-        if (lo < 0) lo = ~lo;
+        // The first key not below the text (Array.BinarySearch may land on
+        // any of many equal ones — there are dozens of towns called Paris).
+        int lo = 0, hi = t.NameKeys.Length;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) >> 1;
+            if (string.CompareOrdinal(t.NameKeys[mid], key) < 0) lo = mid + 1; else hi = mid;
+        }
         var found = new List<Place>();
         var seen = new HashSet<int>();
         for (var i = lo; i < t.NameKeys.Length && t.NameKeys[i].StartsWith(key, StringComparison.Ordinal) && found.Count < max; i++)

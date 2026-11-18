@@ -222,7 +222,7 @@
                         font-size: 0.75rem; font-weight: 600; --icon-size: 13px;
                     }
                     fb-photos-view .pv-twin.keep .pv-twin-keep { display: inline-flex; }
-                    fb-photos-view .pv-dupe-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+                    fb-photos-view .pv-dupe-actions { flex-wrap: wrap; margin-top: 10px; }
                     @media (max-width: 768px) { fb-photos-view .pv-dupes { padding: 4px 12px 16px; } fb-photos-view .pv-dupe-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
                     fb-photos-view .pv-main { position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; }
@@ -670,7 +670,7 @@
                             </span>
                         </button>`).join("")}
                     </div>
-                    ${this.writable ? `<div class="pv-dupe-actions">
+                    ${this.writable ? `<div class="toolbar pv-dupe-actions">
                         <button type="button" class="btn primary" data-act="keep">${esc(this.t("dupes-keep-marked", "Keep the marked one, delete the others"))}</button>
                         <button type="button" class="btn" data-act="ignore">${esc(this.t("dupes-ignore", "Not duplicates"))}</button>
                     </div>` : ""}
@@ -1733,7 +1733,7 @@
                     <h3>${esc(detail.title || (detail.path || "").split("/").pop())}</h3>
                     <dl>${rows.map(([k, v, html]) => `<dt>${esc(k)}</dt><dd>${html ? v : esc(v)}</dd>`).join("")}</dl>
                     ${albums.length ? `<h3 style="margin-top:18px">${esc(this.t("albums", "Albums"))}</h3>
-                        <div class="pvw-chips">${albums.map((a) => `<sac-chip>${esc(a.name)}</sac-chip>`).join("")}</div>` : ""}`;
+                        <div class="pvw-chips">${albums.map((a) => `<sac-chip label="${esc(a.name)}"></sac-chip>`).join("")}</div>` : ""}`;
             };
 
             const paint = async () => {

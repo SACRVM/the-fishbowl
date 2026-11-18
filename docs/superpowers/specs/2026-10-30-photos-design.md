@@ -1,6 +1,6 @@
 # Photos
 
-Status: **phase 3 (the look) and the upload of phase 4 built (2026-11-09); phase 1's differential snapshots too**; quotas, the export, the import, duplicates and search to come.
+Status: **phases 3 and 4 built (2026-11-09), finished on 2026-11-18 with places by name, the search by words, On this day, duplicates (phase 5, by fingerprint), the slideshow and ZIP downloads; phase 1's differential snapshots too**; the export, the import and search by what a picture shows (phase 6) to come.
 A Photos app for a workspace: the whole library as a timeline, with albums,
 favourites and a viewer, shared with everyone in the space. The photos are
 real files in the workspace's Files. A one-time import brings an iCloud
@@ -270,3 +270,21 @@ The next context schema version:
   `fishbowl-data/cache/<users|spaces>/<id>/photos/`, so quota, archives,
   exports and snapshots never see them and a cold import simply makes them
   again.
+
+## Decided on 2026-11-18
+
+- **The app first, the import later** (the user's call): the app is finished
+  against a sample library (`tools/seed-photos`, pictures cut from a few base
+  photos made once with Grok's image model), without a family space yet.
+- **Places by name offline**: GeoNames' towns of more than 1000 people (CC BY
+  4.0) ship with Fishbowl (3 MB) with their German names; no geocoding
+  service is asked. A bigger town wins over a nearer small one while it is
+  only a little farther (2 km a tenfold of people). The map stays for later.
+- **The search is by words for now**: years, months, towns, countries,
+  cameras, file names, titles. Search by what a picture shows stays phase 6.
+- **Duplicates without a model**: the same bytes, or a 64-bit dHash within 6
+  bits taken within 10 minutes (bursts, smaller copies), or within 1 bit in
+  the same shape at any time. Keeping one moves the others' favourite and
+  albums to it; the rest go to the Files trash. "Not duplicates" is kept.
+- **The desktop tile shows pictures** — On this day, widening to the week and
+  the month around it, else the newest.
