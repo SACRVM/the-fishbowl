@@ -43,14 +43,16 @@ public class PlaywrightFixture : IAsyncLifetime
         BaseUrl = $"http://127.0.0.1:{port}";
 
         // Launch Fishbowl.Host directly via the compiled dll, bypassing launchSettings.json profiles.
-        // The path resolves from bin/Debug/net10.0 up to src, then down into Fishbowl.Host.
+        // The path resolves from bin/<configuration>/<tfm> up to src, then down into Fishbowl.Host —
+        // the same target folder this test assembly runs from, so a framework move needs no edit here.
 #if DEBUG
         const string configuration = "Debug";
 #else
         const string configuration = "Release";
 #endif
+        var targetFramework = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).Name;
         var hostDll = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "Fishbowl.Host", "bin", configuration, "net10.0", "Fishbowl.Host.dll"));
+            AppContext.BaseDirectory, "..", "..", "..", "..", "Fishbowl.Host", "bin", configuration, targetFramework, "Fishbowl.Host.dll"));
 
         var psi = new ProcessStartInfo
         {

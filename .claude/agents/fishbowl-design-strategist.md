@@ -40,7 +40,7 @@ For any design discussion, work through these phases (adaptively — skip phases
 - Never propose bypassing `SecretStripper` on MCP return paths.
 - Never propose logging PII.
 - Never propose setting `FISHBOWL_PLAYWRIGHT_TEST` outside the UI test fixture.
-- All projects target `net10.0`; test stack is xUnit v3 with `TestContext.Current.CancellationToken`.
+- All projects target `net11.0`; test stack is xUnit v3 with `TestContext.Current.CancellationToken`.
 
 ## Interaction Style
 

@@ -75,7 +75,7 @@ Runtime configuration goes in `system.db` via `ISystemRepository.Get/SetConfigAs
 
 ## Running locally
 
-Requires the .NET 10 SDK.
+Requires the .NET 11 SDK.
 
 ```bash
 dotnet run --project src/Fishbowl.Host      # https://localhost:7180

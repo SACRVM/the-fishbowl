@@ -21,7 +21,7 @@ Find the closest existing solution and **extend it**, don't parallel it. Almost-
 
 ## Commands
 
-Target framework is **`net10.0`** across every project.
+Target framework is **`net11.0`** across every project (moved from `net10.0` on 2026-12-17, when the machine's .NET went to 11).
 
 ```bash
 dotnet build Fishbowl.sln
